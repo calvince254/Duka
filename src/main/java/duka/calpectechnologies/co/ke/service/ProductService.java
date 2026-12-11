@@ -1,0 +1,590 @@
+package duka.calpectechnologies.co.ke.service;
+
+import duka.calpectechnologies.co.ke.dto.BulkRestockRequest;
+import duka.calpectechnologies.co.ke.dto.ProductBatchRequest;
+import duka.calpectechnologies.co.ke.dto.ProductRequest;
+import duka.calpectechnologies.co.ke.dto.ProductResponse;
+import duka.calpectechnologies.co.ke.dto.RestockRequest;
+import duka.calpectechnologies.co.ke.dto.RestockResponse;
+import duka.calpectechnologies.co.ke.dto.StockLotResponse;
+import duka.calpectechnologies.co.ke.dto.StockMovementResponse;
+import duka.calpectechnologies.co.ke.entity.Product;
+import duka.calpectechnologies.co.ke.entity.StockLot;
+import duka.calpectechnologies.co.ke.entity.StockMovement;
+import duka.calpectechnologies.co.ke.entity.User;
+import duka.calpectechnologies.co.ke.exception.BadRequestException;
+import duka.calpectechnologies.co.ke.exception.ResourceNotFoundException;
+import duka.calpectechnologies.co.ke.repository.ProductRepository;
+import duka.calpectechnologies.co.ke.repository.StockLotRepository;
+import duka.calpectechnologies.co.ke.repository.StockMovementRepository;
+import duka.calpectechnologies.co.ke.repository.UserRepository;
+import lombok.RequiredArgsConstructor;
+import lombok.extern.slf4j.Slf4j;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.math.BigDecimal;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+
+@Service
+@RequiredArgsConstructor
+@Slf4j
+public class ProductService {
+
+    private final ProductRepository productRepository;
+    private final QrCodeTokenService qrCodeTokenService;
+    private final StockMovementRepository stockMovementRepository;
+    private final StockLotRepository stockLotRepository;
+    private final UserRepository userRepository;
+    private final ReceiptStorageService receiptStorageService;
+    private final AuditLogService auditLogService;
+
+    /**
+     * Get all active products for a tenant
+     */
+    @Transactional(readOnly = true)
+    public List<ProductResponse> getAllProducts(Long tenantId) {
+        return productRepository.findAllByTenantIdAndActiveTrue(tenantId)
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    /**
+     * Get all products (including inactive) for a tenant - for catalog sync
+     */
+    @Transactional(readOnly = true)
+    public List<ProductResponse> getAllProductsForSync(Long tenantId) {
+        return productRepository.findAllByTenantId(tenantId)
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    /**
+     * Get product by ID
+     */
+    @Transactional(readOnly = true)
+    public ProductResponse getProduct(Long productId, Long tenantId) {
+        Product product = productRepository.findByIdAndTenantId(productId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
+        return toResponse(product);
+    }
+
+    /**
+     * Get product by QR token. The token must be valid and belong to the current tenant;
+     * other tenants' codes and forged codes resolve to "not found".
+     */
+    @Transactional(readOnly = true)
+    public ProductResponse getProductByQrCode(String qrCode, Long tenantId) {
+        if (!qrCodeTokenService.isValid(qrCode, tenantId)) {
+            throw new ResourceNotFoundException("Product", "qrCode", "unreadable");
+        }
+        Product product = productRepository.findByQrCodeValueAndTenantId(qrCode, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "qrCode", "unreadable"));
+        return toResponse(product);
+    }
+
+    /**
+     * Create a new product
+     */
+    @Transactional
+    public ProductResponse createProduct(ProductRequest request, Long tenantId) {
+        String requestedSku = trimToNull(request.getSku());
+        String sku;
+        if (requestedSku == null) {
+            sku = generateUniqueSku(request.getName().trim());
+        } else if (productRepository.existsBySku(requestedSku)) {
+            throw new BadRequestException("A product with SKU " + requestedSku + " already exists");
+        } else {
+            sku = requestedSku;
+        }
+
+        // Encrypted, tenant-bound QR token
+        String qrCodeValue = qrCodeTokenService.createToken(tenantId);
+
+        Product product = Product.builder()
+                .tenantId(tenantId)
+                .name(request.getName().trim())
+                .sku(sku)
+                .category(trimToNull(request.getCategory()))
+                .type(trimToNull(request.getType()))
+                .groupName(trimToNull(request.getGroupName()))
+                .variantAttributes(trimToNull(request.getVariantAttributes()))
+                .price(request.getPrice() == null ? BigDecimal.ZERO : request.getPrice())
+                .costPrice(request.getCostPrice())
+                .quantity(0)
+                .unit(trimToNull(request.getUnit()))
+                .stocked(false)
+                .qrCodeValue(qrCodeValue)
+                .qrLabeledQty(0)
+                .description(trimToNull(request.getDescription()))
+                .active(request.getActive() == null || request.getActive())
+                .build();
+
+        Product savedProduct = productRepository.save(product);
+        log.info("Product created: {} (QR: {}) for tenant {}", 
+                savedProduct.getName(), savedProduct.getQrCodeValue(), tenantId);
+        auditLogService.recordTenantAction("product", savedProduct.getId(), "CREATE",
+                "Product " + savedProduct.getName() + " created", null, snapshot(savedProduct));
+
+        return toResponse(savedProduct);
+    }
+
+    /**
+     * Create one product row per generated variant, grouped under the parent name.
+     */
+    @Transactional
+    public List<ProductResponse> createProductGroup(ProductBatchRequest request, Long tenantId) {
+        String groupName = request.getName().trim();
+        Set<String> seenSkus = new HashSet<>();
+        List<Product> products = new ArrayList<>();
+
+        for (ProductBatchRequest.Variant variant : request.getVariants()) {
+            String label = variant.getLabel().trim();
+            String name = label.isEmpty() ? groupName : groupName + " (" + label + ")";
+
+            String requestedSku = trimToNull(variant.getSku());
+            String sku;
+            if (requestedSku == null) {
+                String base = skuBase(label.isEmpty() ? groupName : groupName + "-" + label);
+                sku = base;
+                int suffix = 2;
+                while (productRepository.existsBySku(sku) || !seenSkus.add(sku)) {
+                    sku = base + "-" + suffix++;
+                }
+            } else {
+                if (!seenSkus.add(requestedSku.toUpperCase()) || productRepository.existsBySku(requestedSku)) {
+                    throw new BadRequestException("A product with SKU " + requestedSku + " already exists");
+                }
+                sku = requestedSku;
+            }
+
+            products.add(Product.builder()
+                    .tenantId(tenantId)
+                    .name(name)
+                    .groupName(groupName)
+                    .variantAttributes(label.isEmpty() ? null : label)
+                    .sku(sku)
+                    .category(trimToNull(request.getCategory()))
+                    .price(BigDecimal.ZERO)
+                    .quantity(0)
+                    .unit(trimToNull(request.getUnit()))
+                    .stocked(false)
+                    .qrCodeValue(qrCodeTokenService.createToken(tenantId))
+                    .qrLabeledQty(0)
+                    .description(trimToNull(request.getDescription()))
+                    .active(request.getActive() == null || request.getActive())
+                    .build());
+        }
+
+        List<Product> saved = productRepository.saveAll(products);
+        log.info("Created {} variants for product group '{}' for tenant {}",
+                saved.size(), groupName, tenantId);
+        Map<String, Object> after = new HashMap<>();
+        after.put("groupName", groupName);
+        after.put("variants", saved.stream().map(Product::getName).toList());
+        auditLogService.recordTenantAction("product", null, "CREATE",
+                "Product group " + groupName + " created with " + saved.size() + " variants",
+                null, after);
+
+        return saved.stream().map(this::toResponse).toList();
+    }
+
+    /**
+     * Update a product
+     */
+    @Transactional
+    public ProductResponse updateProduct(Long productId, ProductRequest request, Long tenantId) {
+        Product product = productRepository.findByIdAndTenantId(productId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
+        Map<String, Object> before = snapshot(product);
+
+        String requestedSku = trimToNull(request.getSku());
+        String sku = requestedSku == null ? product.getSku() : requestedSku;
+        if (!sku.equalsIgnoreCase(product.getSku())
+                && productRepository.existsBySkuAndIdNot(sku, productId)) {
+            throw new BadRequestException("A product with SKU " + sku + " already exists");
+        }
+
+        product.setName(request.getName().trim());
+        product.setSku(sku);
+        product.setCategory(trimToNull(request.getCategory()));
+        if (request.getType() != null) {
+            product.setType(trimToNull(request.getType()));
+        }
+        if (request.getGroupName() != null) {
+            product.setGroupName(trimToNull(request.getGroupName()));
+        }
+        if (request.getVariantAttributes() != null) {
+            product.setVariantAttributes(trimToNull(request.getVariantAttributes()));
+        }
+        if (request.getUnit() != null) {
+            product.setUnit(trimToNull(request.getUnit()));
+        }
+        // Price and cost are owned by Inventory restocking; only change them when supplied.
+        if (request.getPrice() != null) {
+            product.setPrice(request.getPrice());
+        }
+        if (request.getCostPrice() != null) {
+            product.setCostPrice(request.getCostPrice());
+        }
+        product.setDescription(trimToNull(request.getDescription()));
+        if (request.getActive() != null) {
+            product.setActive(request.getActive());
+        }
+
+        Product savedProduct = productRepository.save(product);
+        log.info("Product updated: {} for tenant {}", savedProduct.getName(), tenantId);
+        auditLogService.recordTenantAction("product", savedProduct.getId(), "UPDATE",
+                "Product " + savedProduct.getName() + " updated", before, snapshot(savedProduct));
+
+        return toResponse(savedProduct);
+    }
+
+    /**
+     * Delete (deactivate) a product
+     */
+    @Transactional
+    public void deleteProduct(Long productId, Long tenantId) {
+        Product product = productRepository.findByIdAndTenantId(productId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
+
+        product.setActive(false);
+        productRepository.save(product);
+        log.info("Product deactivated: {} for tenant {}", product.getName(), tenantId);
+        auditLogService.recordTenantAction("product", product.getId(), "DELETE",
+                "Product " + product.getName() + " deactivated",
+                Map.of("active", true), Map.of("active", false));
+    }
+
+    /**
+     * Update stock quantity by delta (for sync)
+     */
+    @Transactional
+    public void updateStockDelta(Long productId, Long tenantId, Integer delta) {
+        int updated = productRepository.updateStockDelta(productId, tenantId, delta);
+        if (updated == 0) {
+            throw new ResourceNotFoundException("Product", "id", productId);
+        }
+        Product product = productRepository.findByIdAndTenantId(productId, tenantId).orElse(null);
+        if (product != null) {
+            int labeled = product.getQrLabeledQty() == null ? 0 : product.getQrLabeledQty();
+            if (labeled > product.getQuantity()) {
+                product.setQrLabeledQty(product.getQuantity());
+                productRepository.save(product);
+            }
+        }
+        log.info("Stock updated for product {}: delta {}", productId, delta);
+    }
+
+    /**
+     * Mark all units of a product as having QR labels generated
+     */
+    @Transactional
+    public void markQrLabelsGenerated(Long productId, Long tenantId, Integer quantity) {
+        Product product = productRepository.findByIdAndTenantId(productId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
+        product.setQrLabeledQty(quantity);
+        productRepository.save(product);
+    }
+
+    /**
+     * Reset generated QR label count so all units can be reprinted
+     */
+    @Transactional
+    public void resetQrLabels(Long productId, Long tenantId) {
+        markQrLabelsGenerated(productId, tenantId, 0);
+    }
+
+    /**
+     * Get low stock products
+     */
+    @Transactional(readOnly = true)
+    public List<ProductResponse> getLowStockProducts(Long tenantId, Integer threshold) {
+        return productRepository.findLowStockProducts(tenantId, threshold)
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    /**
+     * Search products by name
+     */
+    @Transactional(readOnly = true)
+    public List<ProductResponse> searchProducts(Long tenantId, String search) {
+        return productRepository.searchByName(tenantId, search)
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    /**
+     * Get distinct categories
+     */
+    @Transactional(readOnly = true)
+    public List<String> getCategories(Long tenantId) {
+        return productRepository.findDistinctCategoriesByTenantId(tenantId);
+    }
+
+    /**
+     * Inventory lists only products that have been restocked at least once.
+     */
+    @Transactional(readOnly = true)
+    public List<ProductResponse> getInventoryProducts(Long tenantId) {
+        return productRepository.findAllByTenantIdAndActiveTrueAndStockedTrueOrderByNameAsc(tenantId)
+                .stream()
+                .map(this::toResponse)
+                .toList();
+    }
+
+    /**
+     * Add received stock to a product and record the restock in its history.
+     */
+    @Transactional
+    public RestockResponse restockProduct(Long productId, RestockRequest request, Long userId, Long tenantId) {
+        Product product = productRepository.findByIdAndTenantId(productId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
+        if (!product.isActive()) {
+            throw new BadRequestException("Inactive products cannot be restocked");
+        }
+
+        if (request.getPrice() != null) {
+            if (request.getPrice().compareTo(BigDecimal.ZERO) <= 0) {
+                throw new BadRequestException("Selling price must be greater than 0");
+            }
+            product.setPrice(request.getPrice());
+        }
+        if (request.getCostPrice() != null) {
+            if (request.getCostPrice().compareTo(BigDecimal.ZERO) < 0) {
+                throw new BadRequestException("Cost price cannot be negative");
+            }
+            product.setCostPrice(request.getCostPrice());
+        }
+        if (product.getPrice() == null || product.getPrice().compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BadRequestException("Set a selling price before restocking this product");
+        }
+
+        int previousStock = product.getQuantity() == null ? 0 : product.getQuantity();
+        int added = request.getQuantity();
+        int newStock = previousStock + added;
+
+        String supplierName = trimToNull(request.getSupplierName());
+        String supplierPhone = trimToNull(request.getSupplierPhone());
+        String receiptPath = trimToNull(request.getReceiptPath());
+        if ((supplierName != null || supplierPhone != null || receiptPath != null)
+                && (supplierName == null || supplierPhone == null)) {
+            throw new BadRequestException("Seller name and phone are required when adding seller details");
+        }
+        if (receiptPath != null && !receiptStorageService.exists(receiptPath, tenantId)) {
+            throw new BadRequestException("Receipt not found. Upload the receipt again.");
+        }
+
+        product.setQuantity(newStock);
+        product.setStocked(true);
+        productRepository.save(product);
+
+        String userName = userId == null ? null : userRepository.findByIdAndTenantId(userId, tenantId)
+                .map(User::getName)
+                .orElse(null);
+
+        // Every restock records its own batch: what was paid per unit and the price it sells at.
+        stockLotRepository.save(StockLot.builder()
+                .tenantId(tenantId)
+                .productId(product.getId())
+                .quantityReceived(added)
+                .quantityRemaining(added)
+                .unitCost(request.getCostPrice())
+                .sellingPrice(product.getPrice())
+                .note(request.getNote())
+                .supplierName(supplierName)
+                .supplierPhone(supplierPhone)
+                .receiptPath(receiptPath)
+                .createdBy(userName)
+                .build());
+
+        // Unless this batch keeps its own price, move all stock on hand to the new selling price.
+        if (request.getApplyToAllStock() == null || request.getApplyToAllStock()) {
+            stockLotRepository.repriceOpenLots(tenantId, product.getId(), product.getPrice());
+        }
+
+        StockMovement movement = StockMovement.builder()
+                .tenantId(tenantId)
+                .productId(product.getId())
+                .quantity(added)
+                .previousStock(previousStock)
+                .newStock(newStock)
+                .source("RESTOCK")
+                .note(request.getNote())
+                .createdBy(userName)
+                .build();
+        stockMovementRepository.save(movement);
+
+        log.info("Restocked {} (+{}): {} -> {} for tenant {}",
+                product.getName(), added, previousStock, newStock, tenantId);
+        Map<String, Object> after = new HashMap<>();
+        after.put("quantity", newStock);
+        after.put("added", added);
+        after.put("price", product.getPrice());
+        after.put("costPrice", product.getCostPrice());
+        after.put("supplierName", supplierName);
+        auditLogService.recordTenantAction("product", product.getId(), "RESTOCK",
+                "Restocked " + product.getName() + " +" + added + " (" + previousStock + " -> " + newStock + ")",
+                Map.of("quantity", previousStock), after);
+
+        return RestockResponse.builder()
+                .product(toResponse(product))
+                .movement(toMovementResponse(movement))
+                .build();
+    }
+
+    @Transactional
+    public List<RestockResponse> restockProducts(BulkRestockRequest request, Long userId, Long tenantId) {
+        List<RestockResponse> responses = new ArrayList<>();
+        for (BulkRestockRequest.Item item : request.getItems()) {
+            RestockRequest single = RestockRequest.builder()
+                    .quantity(item.getQuantity())
+                    .price(item.getPrice())
+                    .costPrice(item.getCostPrice())
+                    .applyToAllStock(item.getApplyToAllStock())
+                    .note(request.getNote())
+                    .supplierName(request.getSupplierName())
+                    .supplierPhone(request.getSupplierPhone())
+                    .receiptPath(request.getReceiptPath())
+                    .build();
+            responses.add(restockProduct(item.getProductId(), single, userId, tenantId));
+        }
+        return responses;
+    }
+
+    @Transactional(readOnly = true)
+    public List<StockMovementResponse> getStockHistory(Long productId, Long tenantId, int limit) {
+        productRepository.findByIdAndTenantId(productId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
+        int pageSize = Math.max(1, Math.min(limit, 50));
+        return stockMovementRepository
+                .findByTenantIdAndProductIdOrderByCreatedAtDesc(tenantId, productId, PageRequest.of(0, pageSize))
+                .stream()
+                .map(this::toMovementResponse)
+                .toList();
+    }
+
+    @Transactional(readOnly = true)
+    public List<StockLotResponse> getOpenStockLots(List<Long> productIds, Long tenantId) {
+        if (productIds == null || productIds.isEmpty()) {
+            return List.of();
+        }
+        List<Long> ids = productIds.stream().distinct().limit(200).toList();
+        return stockLotRepository
+                .findByTenantIdAndProductIdInAndQuantityRemainingGreaterThanOrderByCreatedAtAscIdAsc(
+                        tenantId, ids, 0)
+                .stream()
+                .map(this::toLotResponse)
+                .toList();
+    }
+
+    private StockLotResponse toLotResponse(StockLot lot) {
+        return StockLotResponse.builder()
+                .id(lot.getId())
+                .productId(lot.getProductId())
+                .quantityReceived(lot.getQuantityReceived())
+                .quantityRemaining(lot.getQuantityRemaining())
+                .unitCost(lot.getUnitCost())
+                .sellingPrice(lot.getSellingPrice())
+                .note(lot.getNote())
+                .supplierName(lot.getSupplierName())
+                .supplierPhone(lot.getSupplierPhone())
+                .receiptPath(lot.getReceiptPath())
+                .createdBy(lot.getCreatedBy())
+                .createdAt(lot.getCreatedAt())
+                .build();
+    }
+
+    private StockMovementResponse toMovementResponse(StockMovement movement) {
+        return StockMovementResponse.builder()
+                .id(movement.getId())
+                .productId(movement.getProductId())
+                .quantity(movement.getQuantity())
+                .previousStock(movement.getPreviousStock())
+                .newStock(movement.getNewStock())
+                .source(movement.getSource())
+                .note(movement.getNote())
+                .createdBy(movement.getCreatedBy())
+                .createdAt(movement.getCreatedAt())
+                .build();
+    }
+
+    private ProductResponse toResponse(Product product) {
+        return ProductResponse.builder()
+                .id(product.getId())
+                .name(product.getName())
+                .sku(product.getSku())
+                .category(product.getCategory())
+                .type(product.getType())
+                .groupName(product.getGroupName())
+                .variantAttributes(product.getVariantAttributes())
+                .price(product.getPrice())
+                .costPrice(product.getCostPrice())
+                .quantity(product.getQuantity())
+                .unit(product.getUnit())
+                .stocked(Boolean.TRUE.equals(product.getStocked()))
+                .qrCodeValue(product.getQrCodeValue())
+                .qrLabeledQty(product.getQrLabeledQty())
+                .description(product.getDescription())
+                .active(product.getActive())
+                .createdAt(product.getCreatedAt())
+                .updatedAt(product.getUpdatedAt())
+                .build();
+    }
+
+    private Map<String, Object> snapshot(Product product) {
+        Map<String, Object> map = new HashMap<>();
+        map.put("name", product.getName());
+        map.put("sku", product.getSku());
+        map.put("category", product.getCategory());
+        map.put("type", product.getType());
+        map.put("groupName", product.getGroupName());
+        map.put("variantAttributes", product.getVariantAttributes());
+        map.put("price", product.getPrice());
+        map.put("costPrice", product.getCostPrice());
+        map.put("quantity", product.getQuantity());
+        map.put("unit", product.getUnit());
+        map.put("description", product.getDescription());
+        map.put("active", product.isActive());
+        return map;
+    }
+
+    private static String trimToNull(String value) {
+        if (value == null) {
+            return null;
+        }
+        String trimmed = value.trim();
+        return trimmed.isEmpty() ? null : trimmed;
+    }
+
+    private String generateUniqueSku(String name) {
+        String base = skuBase(name);
+        String sku = base;
+        int suffix = 2;
+        while (productRepository.existsBySku(sku)) {
+            sku = base + "-" + suffix++;
+        }
+        return sku;
+    }
+
+    private static String skuBase(String value) {
+        String upper = value == null ? "" : value.toUpperCase(Locale.ROOT);
+        String cleaned = upper.replaceAll("[^A-Z0-9]+", "-").replaceAll("^-+|-+$", "");
+        if (cleaned.isEmpty()) {
+            cleaned = "SKU";
+        }
+        return cleaned.length() > 30 ? cleaned.substring(0, 30) : cleaned;
+    }
+}

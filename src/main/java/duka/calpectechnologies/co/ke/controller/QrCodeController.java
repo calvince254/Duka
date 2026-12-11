@@ -1,0 +1,197 @@
+package duka.calpectechnologies.co.ke.controller;
+
+import com.google.zxing.WriterException;
+import duka.calpectechnologies.co.ke.dto.PrintSheetRequest;
+import duka.calpectechnologies.co.ke.dto.ProductResponse;
+import duka.calpectechnologies.co.ke.dto.QrLabelSheetRequest;
+import duka.calpectechnologies.co.ke.exception.BadRequestException;
+import duka.calpectechnologies.co.ke.security.TenantContext;
+import duka.calpectechnologies.co.ke.service.ProductService;
+import duka.calpectechnologies.co.ke.service.QrCodeService;
+import duka.calpectechnologies.co.ke.service.QrCodeService.ProductLabel;
+import jakarta.validation.Valid;
+import lombok.RequiredArgsConstructor;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.access.prepost.PreAuthorize;
+import org.springframework.web.bind.annotation.*;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+@RestController
+@RequestMapping("/api/qrcode")
+@RequiredArgsConstructor
+public class QrCodeController {
+
+    private final QrCodeService qrCodeService;
+    private final ProductService productService;
+
+    /**
+     * Download a single product QR code as png, jpg, svg or pdf.
+     * For pdf, {@code count} controls how many grid labels the sheet contains.
+     */
+    @GetMapping("/generate/{productId}")
+    @PreAuthorize("hasPermission(null, 'qrcode:generate')")
+    public ResponseEntity<byte[]> generateQrCode(@PathVariable Long productId,
+                                                 @RequestParam(defaultValue = "png") String format,
+                                                 @RequestParam(defaultValue = "1") int count)
+            throws WriterException, IOException {
+        Long tenantId = TenantContext.getCurrentTenant();
+        ProductResponse product = productService.getProduct(productId, tenantId);
+
+        String normalized = format.toLowerCase(Locale.ROOT);
+        byte[] content;
+        MediaType contentType;
+        String extension;
+
+        switch (normalized) {
+            case "jpg", "jpeg" -> {
+                content = qrCodeService.generateQrJpeg(product.getQrCodeValue());
+                contentType = MediaType.IMAGE_JPEG;
+                extension = "jpg";
+            }
+            case "svg" -> {
+                content = qrCodeService.generateQrSvg(product.getQrCodeValue())
+                        .getBytes(StandardCharsets.UTF_8);
+                contentType = MediaType.parseMediaType("image/svg+xml");
+                extension = "svg";
+            }
+            case "pdf" -> {
+                int available = product.getQuantity() == null ? 0 : product.getQuantity();
+                if (available < 1) {
+                    throw new BadRequestException(
+                            "No stock on hand to label for " + product.getName());
+                }
+                int copies = Math.min(Math.min(Math.max(count, 1), available), 1000);
+                List<ProductLabel> pdfLabels = new ArrayList<>(copies);
+                for (int i = 0; i < copies; i++) {
+                    pdfLabels.add(toLabel(product));
+                }
+                content = qrCodeService.generatePrintSheet(pdfLabels, true);
+                contentType = MediaType.APPLICATION_PDF;
+                extension = "pdf";
+            }
+            default -> {
+                content = qrCodeService.generateQrCode(product.getQrCodeValue());
+                contentType = MediaType.IMAGE_PNG;
+                extension = "png";
+            }
+        }
+
+        return ResponseEntity.ok()
+                .contentType(contentType)
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"qr-" + product.getQrCodeValue() + "." + extension + "\"")
+                .body(content);
+    }
+
+    /**
+     * Generate a printable PDF sheet containing one label per not-yet-labeled unit.
+     * Products whose labels are already up to date are skipped; only units added
+     * since the last run are printed.
+     */
+    @PostMapping("/print-sheet")
+    @PreAuthorize("hasPermission(null, 'qrcode:print')")
+    public ResponseEntity<byte[]> generatePrintSheet(@Valid @RequestBody PrintSheetRequest request) 
+            throws WriterException, IOException {
+        Long tenantId = TenantContext.getCurrentTenant();
+        
+        List<ProductLabel> labels = new ArrayList<>();
+        Map<Long, Integer> generatedUpTo = new HashMap<>();
+
+        for (Long productId : request.getProductIds()) {
+            ProductResponse product = productService.getProduct(productId, tenantId);
+            int quantity = product.getQuantity() == null ? 0 : product.getQuantity();
+            int labeled = product.getQrLabeledQty() == null ? 0 : product.getQrLabeledQty();
+            int pending = Math.max(0, quantity - labeled);
+            if (pending == 0) {
+                continue;
+            }
+            for (int i = 0; i < pending; i++) {
+                labels.add(toLabel(product));
+            }
+            generatedUpTo.put(productId, quantity);
+        }
+
+        if (labels.isEmpty()) {
+            throw new BadRequestException(
+                    "No new QR labels to generate. All selected items are already labeled - add stock or reset labels to reprint.");
+        }
+
+        byte[] pdfContent = qrCodeService.generatePrintSheet(labels, Boolean.TRUE.equals(request.getIncludeLabel()));
+        generatedUpTo.forEach((productId, quantity) ->
+                productService.markQrLabelsGenerated(productId, tenantId, quantity));
+
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION, 
+                        "attachment; filename=\"qr-labels.pdf\"")
+                .header("X-Label-Count", String.valueOf(labels.size()))
+                .body(pdfContent);
+    }
+
+    /**
+     * Print a PDF sheet for an ad-hoc selection of variants and label counts.
+     * This is a cart print job: it does not change the generated-label counters.
+     */
+    @PostMapping("/label-sheet")
+    @PreAuthorize("hasPermission(null, 'qrcode:print')")
+    public ResponseEntity<byte[]> generateLabelSheet(@Valid @RequestBody QrLabelSheetRequest request)
+            throws WriterException, IOException {
+        Long tenantId = TenantContext.getCurrentTenant();
+
+        List<ProductLabel> labels = new ArrayList<>();
+        for (QrLabelSheetRequest.Item item : request.getItems()) {
+            ProductResponse product = productService.getProduct(item.getProductId(), tenantId);
+            int available = product.getQuantity() == null ? 0 : product.getQuantity();
+            if (available < 1) {
+                throw new BadRequestException(
+                        "No stock on hand to label for " + product.getName());
+            }
+            int copies = Math.min(Math.min(Math.max(item.getCount(), 1), available), 1000);
+            for (int i = 0; i < copies; i++) {
+                labels.add(toLabel(product));
+            }
+        }
+
+        byte[] pdfContent = qrCodeService.generatePrintSheet(labels, true);
+
+        return ResponseEntity.ok()
+                .contentType(MediaType.APPLICATION_PDF)
+                .header(HttpHeaders.CONTENT_DISPOSITION,
+                        "attachment; filename=\"qr-cart.pdf\"")
+                .header("X-Label-Count", String.valueOf(labels.size()))
+                .body(pdfContent);
+    }
+
+    /**
+     * Reset the generated-label counter so a product's full stock can be reprinted
+     */
+    @PostMapping("/reset/{productId}")
+    @PreAuthorize("hasPermission(null, 'qrcode:generate')")
+    public ResponseEntity<Void> resetQrLabels(@PathVariable Long productId) {
+        productService.resetQrLabels(productId, TenantContext.getCurrentTenant());
+        return ResponseEntity.noContent().build();
+    }
+
+    /**
+     * Label title is the family name with the variant detail on its own line,
+     * so variants that share a long name prefix stay distinguishable on printouts.
+     */
+    private ProductLabel toLabel(ProductResponse product) {
+        String title = product.getGroupName() != null && !product.getGroupName().isBlank()
+                ? product.getGroupName()
+                : product.getName();
+        String detail = product.getVariantAttributes() != null && !product.getVariantAttributes().isBlank()
+                ? product.getVariantAttributes()
+                : product.getCategory();
+        return new ProductLabel(product.getQrCodeValue(), title, detail);
+    }
+}

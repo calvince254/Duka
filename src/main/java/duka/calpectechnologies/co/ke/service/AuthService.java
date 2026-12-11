@@ -5,6 +5,7 @@ import duka.calpectechnologies.co.ke.entity.PlatformAdmin;
 import duka.calpectechnologies.co.ke.entity.Tenant;
 import duka.calpectechnologies.co.ke.entity.User;
 import duka.calpectechnologies.co.ke.exception.BadRequestException;
+import duka.calpectechnologies.co.ke.exception.EmailNotVerifiedException;
 import duka.calpectechnologies.co.ke.exception.SessionConflictException;
 import duka.calpectechnologies.co.ke.exception.UnauthorizedException;
 import duka.calpectechnologies.co.ke.repository.PlatformAdminRepository;
@@ -16,11 +17,14 @@ import duka.calpectechnologies.co.ke.security.JwtTokenProvider;
 import duka.calpectechnologies.co.ke.security.TenantContext;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.time.LocalDateTime;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 
@@ -38,6 +42,11 @@ public class AuthService {
     private final JwtTokenProvider jwtTokenProvider;
     private final AuditLogService auditLogService;
     private final PermissionService permissionService;
+    private final EmailService emailService;
+    private final AvatarStorageService avatarStorageService;
+
+    @Value("${app.frontend.base-url:http://localhost:4200}")
+    private String frontendBaseUrl;
 
     /**
      * Single sign-in entry point: platform admins are matched first,
@@ -96,6 +105,15 @@ public class AuthService {
             throw new UnauthorizedException("Invalid email or password");
         }
 
+        if (Boolean.FALSE.equals(user.getEmailVerified())) {
+            auditLogService.recordLogin(false, false, user.getTenantId(), user.getId(), user.getName(),
+                    user.getEmail(), role, "Email not verified", ip);
+            throw new EmailNotVerifiedException(
+                    "Please verify your email address before signing in. "
+                            + "Check your inbox for the activation link, or request a new one.",
+                    user.getEmail());
+        }
+
         if (user.getCurrentSessionId() != null && !Boolean.TRUE.equals(request.getForceLogin())) {
             throw new SessionConflictException(
                     "This account is already signed in on another device or browser.");
@@ -122,12 +140,19 @@ public class AuthService {
                 .role(role)
                 .permissions(permissions)
                 .token(token)
+                // Mobile clients keep this behind the fingerprint lock and
+                // redeem it for a fresh access token when the old one expires
+                .refreshToken(jwtTokenProvider.generateRefreshToken(
+                        user.getId(), user.getTenantId(), sessionId))
                 .tokenType("Bearer")
                 .expiresIn(jwtTokenProvider.getExpirationMs() / 1000)
                 .userId(user.getId())
                 .tenantId(user.getTenantId())
                 .name(user.getName())
                 .email(user.getEmail())
+                .phone(user.getPhone())
+                .avatarUrl(avatarStorageService.publicUrl(
+                        user.getTenantId(), user.getId(), user.getAvatarPath()))
                 .mustChangePassword(user.getMustChangePassword())
                 .build();
     }
@@ -228,13 +253,80 @@ public class AuthService {
                 .role(isOwner(user) ? "OWNER" : "SELLER")
                 .permissions(permissions)
                 .token(newToken)
+                .refreshToken(jwtTokenProvider.generateRefreshToken(
+                        user.getId(), user.getTenantId(), user.getCurrentSessionId()))
                 .tokenType("Bearer")
                 .expiresIn(jwtTokenProvider.getExpirationMs() / 1000)
                 .userId(user.getId())
                 .tenantId(user.getTenantId())
                 .name(user.getName())
                 .email(user.getEmail())
+                .phone(user.getPhone())
+                .avatarUrl(avatarStorageService.publicUrl(
+                        user.getTenantId(), user.getId(), user.getAvatarPath()))
                 .mustChangePassword(false)
+                .build();
+    }
+
+    /**
+     * Exchanges a valid refresh token for a new access token. Used by the
+     * mobile app after a fingerprint check when the short-lived token has
+     * expired. The refresh token is bound to the single active session, so
+     * a session ended on another device cannot be revived this way.
+     */
+    @Transactional
+    public LoginResponse refresh(String refreshToken) {
+        if (refreshToken == null || refreshToken.isBlank()
+                || !jwtTokenProvider.validateRefreshToken(refreshToken)) {
+            throw new UnauthorizedException(
+                    "Your saved fingerprint session has expired. Sign in with your password.");
+        }
+
+        Long userId = jwtTokenProvider.getUserIdFromToken(refreshToken);
+        Long tenantId = jwtTokenProvider.getTenantIdFromToken(refreshToken);
+        String sessionId = jwtTokenProvider.getSessionIdFromToken(refreshToken);
+
+        User user = userRepository.findById(userId).orElse(null);
+        if (user == null || Boolean.FALSE.equals(user.getActive())
+                || !user.getTenantId().equals(tenantId)) {
+            throw new UnauthorizedException(
+                    "This account is no longer available. Sign in with your password.");
+        }
+
+        if (sessionId == null || !sessionId.equals(user.getCurrentSessionId())) {
+            throw new UnauthorizedException(
+                    "This session was ended on another device. Sign in with your password.");
+        }
+
+        String role = isOwner(user) ? "OWNER" : "SELLER";
+        Set<String> permissions = permissionService.getUserPermissions(user.getId(), user.getTenantId());
+        String token = jwtTokenProvider.generateTenantToken(
+                user.getId(),
+                user.getTenantId(),
+                user.getMustChangePassword(),
+                sessionId,
+                permissions,
+                List.of(role)
+        );
+
+        return LoginResponse.builder()
+                .authType("TENANT")
+                .role(role)
+                .permissions(permissions)
+                .token(token)
+                // Rotate the long-lived credential on every exchange
+                .refreshToken(jwtTokenProvider.generateRefreshToken(
+                        user.getId(), user.getTenantId(), sessionId))
+                .tokenType("Bearer")
+                .expiresIn(jwtTokenProvider.getExpirationMs() / 1000)
+                .userId(user.getId())
+                .tenantId(user.getTenantId())
+                .name(user.getName())
+                .email(user.getEmail())
+                .phone(user.getPhone())
+                .avatarUrl(avatarStorageService.publicUrl(
+                        user.getTenantId(), user.getId(), user.getAvatarPath()))
+                .mustChangePassword(user.getMustChangePassword())
                 .build();
     }
 
@@ -242,8 +334,7 @@ public class AuthService {
      * Ends the session carried by the token, if it is still the active one.
      */
     @Transactional
-    public void logout(String token) {
-        if (token == null || !jwtTokenProvider.validateToken(token)) {
+    public void logout(String token) {        if (token == null || !jwtTokenProvider.validateToken(token)) {
             return;
         }
         String sessionId = jwtTokenProvider.getSessionIdFromToken(token);
@@ -263,6 +354,150 @@ public class AuthService {
                     userRepository.save(user);
                 }
             });
+        }
+    }
+
+    /**
+     * Activates an account from the emailed verification link.
+     */
+    @Transactional
+    public String verifyEmail(String token) {
+        if (token == null || token.isBlank()) {
+            throw new BadRequestException("Invalid verification link");
+        }
+        User user = userRepository.findByVerificationToken(token.trim())
+                .orElseThrow(() -> new BadRequestException(
+                        "This verification link is invalid or has already been used"));
+        user.setEmailVerified(true);
+        user.setVerificationToken(null);
+        userRepository.save(user);
+        log.info("Email verified for user: {}", user.getEmail());
+        return "Your email has been verified. You can now sign in.";
+    }
+
+    /**
+     * Re-sends the activation link. Always succeeds from the caller's point of
+     * view so the endpoint cannot be used to probe registered emails.
+     */
+    @Transactional
+    public void resendVerification(String email) {
+        if (email == null || email.isBlank()) {
+            return;
+        }
+        User user = userRepository.findByEmailAndActiveTrue(email.trim().toLowerCase(Locale.ROOT))
+                .orElse(null);
+        if (user == null || Boolean.TRUE.equals(user.getEmailVerified())) {
+            return;
+        }
+        String token = UUID.randomUUID().toString().replace("-", "");
+        user.setVerificationToken(token);
+        userRepository.save(user);
+
+        Tenant tenant = tenantRepository.findById(user.getTenantId()).orElse(null);
+        String businessName = tenant != null ? tenant.getName() : "your business";
+        emailService.sendVerificationEmail(user.getEmail(), user.getName(), businessName,
+                frontendBaseUrl + "/verify-email?token=" + token);
+        log.info("Verification email re-sent to: {}", user.getEmail());
+    }
+
+    /**
+     * Sends a password reset link and code to the account email. Always
+     * succeeds from the caller's point of view so the endpoint cannot be
+     * used to probe registered emails.
+     */
+    @Transactional
+    public void requestPasswordReset(String email) {
+        if (email == null || email.isBlank()) {
+            return;
+        }
+        String trimmed = email.trim();
+        String normalized = trimmed.toLowerCase(Locale.ROOT);
+        String token = UUID.randomUUID().toString().replace("-", "");
+        LocalDateTime expiresAt = LocalDateTime.now().plusHours(1);
+        String resetLink = frontendBaseUrl + "/reset-password?token=" + token;
+
+        PlatformAdmin admin = platformAdminRepository.findByEmail(normalized)
+                .or(() -> platformAdminRepository.findByEmail(trimmed))
+                .orElse(null);
+        if (admin != null) {
+            admin.setResetToken(token);
+            admin.setResetTokenExpiresAt(expiresAt);
+            platformAdminRepository.save(admin);
+            emailService.sendPasswordResetEmail(admin.getEmail(), admin.getName(), token, resetLink);
+            log.info("Password reset email sent to platform admin: {}", admin.getEmail());
+            return;
+        }
+
+        User user = userRepository.findByEmailAndActiveTrue(normalized)
+                .or(() -> userRepository.findByEmailAndActiveTrue(trimmed))
+                .orElse(null);
+        if (user == null) {
+            log.info("Password reset requested for an email with no active account");
+            return;
+        }
+        user.setResetToken(token);
+        user.setResetTokenExpiresAt(expiresAt);
+        userRepository.save(user);
+        emailService.sendPasswordResetEmail(user.getEmail(), user.getName(), token, resetLink);
+        log.info("Password reset email sent to: {}", user.getEmail());
+    }
+
+    /**
+     * Completes a password reset with the emailed code. Ends any active
+     * session so the account must sign in again with the new password.
+     */
+    @Transactional
+    public String resetPassword(ResetPasswordRequest request) {
+        if (!request.getNewPassword().equals(request.getConfirmPassword())) {
+            throw new BadRequestException("New password and confirmation do not match");
+        }
+        String token = request.getToken() == null ? "" : request.getToken().trim();
+        if (token.isEmpty()) {
+            throw new BadRequestException("Reset code is required");
+        }
+
+        User user = userRepository.findByResetToken(token).orElse(null);
+        if (user != null) {
+            requireUnexpiredReset(user.getResetTokenExpiresAt());
+            if (passwordEncoder.matches(request.getNewPassword(), user.getPasswordHash())) {
+                throw new BadRequestException(
+                        "New password must be different from your current password");
+            }
+            user.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+            user.setMustChangePassword(false);
+            user.setEmailVerified(true);
+            user.setVerificationToken(null);
+            user.setResetToken(null);
+            user.setResetTokenExpiresAt(null);
+            user.setCurrentSessionId(null);
+            userRepository.save(user);
+            log.info("Password reset completed for user: {}", user.getEmail());
+            return "Your password has been reset. Sign in with your new password.";
+        }
+
+        PlatformAdmin admin = platformAdminRepository.findByResetToken(token).orElse(null);
+        if (admin != null) {
+            requireUnexpiredReset(admin.getResetTokenExpiresAt());
+            if (passwordEncoder.matches(request.getNewPassword(), admin.getPasswordHash())) {
+                throw new BadRequestException(
+                        "New password must be different from your current password");
+            }
+            admin.setPasswordHash(passwordEncoder.encode(request.getNewPassword()));
+            admin.setResetToken(null);
+            admin.setResetTokenExpiresAt(null);
+            admin.setCurrentSessionId(null);
+            platformAdminRepository.save(admin);
+            log.info("Password reset completed for platform admin: {}", admin.getEmail());
+            return "Your password has been reset. Sign in with your new password.";
+        }
+
+        throw new BadRequestException(
+                "This reset code is invalid or has already been used. Request a new one.");
+    }
+
+    private void requireUnexpiredReset(LocalDateTime expiresAt) {
+        if (expiresAt == null || expiresAt.isBefore(LocalDateTime.now())) {
+            throw new BadRequestException("This reset code has expired. Request a new one.");
         }
     }
 

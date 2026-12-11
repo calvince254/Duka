@@ -42,7 +42,7 @@ public class SaleController {
     public ResponseEntity<Page<SaleResponse>> getAllSales(
             @RequestParam(required = false) Sale.SaleStatus status,
             @RequestParam(required = false) String search,
-            @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
+            @PageableDefault(size = 10, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
         Long tenantId = TenantContext.getCurrentTenant();
         return ResponseEntity.ok(saleService.searchSales(tenantId, status, search, pageable));
     }

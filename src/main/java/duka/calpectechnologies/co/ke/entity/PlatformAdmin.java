@@ -32,6 +32,12 @@ public class PlatformAdmin {
     @Column(name = "current_session_id", length = 64)
     private String currentSessionId;
 
+    @Column(name = "reset_token", length = 64)
+    private String resetToken;
+
+    @Column(name = "reset_token_expires_at")
+    private LocalDateTime resetTokenExpiresAt;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 

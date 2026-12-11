@@ -37,6 +37,12 @@ public class User {
     @Column(nullable = false)
     private String email;
 
+    @Column(length = 30)
+    private String phone;
+
+    @Column(name = "avatar_path")
+    private String avatarPath;
+
     @Column(name = "password_hash", nullable = false)
     private String passwordHash;
 
@@ -54,6 +60,19 @@ public class User {
 
     @Column(name = "current_session_id", length = 64)
     private String currentSessionId;
+
+    @Column(name = "email_verified", nullable = false)
+    @Builder.Default
+    private Boolean emailVerified = false;
+
+    @Column(name = "verification_token", length = 64)
+    private String verificationToken;
+
+    @Column(name = "reset_token", length = 64)
+    private String resetToken;
+
+    @Column(name = "reset_token_expires_at")
+    private LocalDateTime resetTokenExpiresAt;
 
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;

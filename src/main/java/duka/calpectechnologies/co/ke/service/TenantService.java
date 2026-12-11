@@ -21,12 +21,14 @@ import duka.calpectechnologies.co.ke.repository.UserRepository;
 import duka.calpectechnologies.co.ke.repository.UserRoleRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 
 @Service
 @RequiredArgsConstructor
@@ -45,7 +47,11 @@ public class TenantService {
     private final PlatformSettingsService platformSettingsService;
     private final RoleService roleService;
     private final AuditLogService auditLogService;
+    private final EmailService emailService;
     private final PasswordEncoder passwordEncoder;
+
+    @Value("${app.frontend.base-url:http://localhost:4200}")
+    private String frontendBaseUrl;
 
     /**
      * Registers a new tenant with owner user in a single transaction.
@@ -128,7 +134,9 @@ public class TenantService {
         tenantSettingsRepository.save(settings);
         log.info("Default settings created for tenant {}", savedTenant.getId());
 
-        // Create the owner user
+        // Create the owner user. Self sign-ups must verify their email before login;
+        // platform-created tenants sign in with the default password and are pre-verified.
+        String verificationToken = requirePasswordChange ? null : UUID.randomUUID().toString().replace("-", "");
         User owner = User.builder()
                 .tenantId(savedTenant.getId())
                 .name(ownerName.trim())
@@ -137,6 +145,8 @@ public class TenantService {
                 .mustChangePassword(requirePasswordChange)
                 .active(true)
                 .canSell(true)
+                .emailVerified(requirePasswordChange)
+                .verificationToken(verificationToken)
                 .build();
 
         User savedOwner = userRepository.save(owner);
@@ -160,11 +170,16 @@ public class TenantService {
                 Map.of("tenantId", savedTenant.getId(), "name", savedTenant.getName(),
                         "owner", email));
 
+        if (verificationToken != null) {
+            emailService.sendVerificationEmail(email, ownerName.trim(), name,
+                    frontendBaseUrl + "/verify-email?token=" + verificationToken);
+        }
+
         return TenantRegistrationResponse.builder()
                 .tenantId(savedTenant.getId())
                 .message(requirePasswordChange
                         ? "Tenant registered successfully. Owner signs in with the default password and must change it on first login."
-                        : "Account created. Sign in with your email and password.")
+                        : "Account created. We emailed you an activation link - click it to verify your email, then sign in.")
                 .build();
     }
 

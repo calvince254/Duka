@@ -74,6 +74,7 @@ public class UserService {
                 .mustChangePassword(true)
                 .active(true)
                 .canSell(canSell)
+                .emailVerified(true)
                 .build();
 
         User savedUser = userRepository.save(user);

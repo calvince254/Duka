@@ -31,6 +31,8 @@ public class RoleService {
 
     private static final Set<String> DEFAULT_SELLER_PERMISSIONS =
             Set.of("sales:view", "sales:create", "inventory:view");
+    private static final String OWNER_ROLE_NAME = "OWNER";
+    private static final String SELLER_ROLE_NAME = "SELLER";
 
     private final RoleRepository roleRepository;
     private final PermissionRepository permissionRepository;
@@ -87,27 +89,37 @@ public class RoleService {
     }
 
     /**
-     * Update a role
+     * Update a role. The OWNER role is platform-managed and cannot change.
+     * The SELLER system role keeps its name but each business decides which
+     * permissions sellers get, so its description and permissions are editable.
      */
     @Transactional
     public RoleResponse updateRole(Long roleId, RoleRequest request, Long tenantId) {
         Role role = roleRepository.findByIdAndTenantId(roleId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Role", "id", roleId));
 
-        // System roles (OWNER, SELLER) define platform rules and cannot be edited.
-        if (Boolean.TRUE.equals(role.getIsSystemRole())) {
-            throw new ForbiddenException("System roles cannot be edited");
+        boolean systemRole = Boolean.TRUE.equals(role.getIsSystemRole());
+        boolean sellerRole = systemRole && SELLER_ROLE_NAME.equals(role.getName());
+        if (systemRole && !sellerRole) {
+            throw new ForbiddenException("The owner role cannot be edited");
         }
 
-        if (!role.getName().equals(request.getName())
-                && roleRepository.existsByNameAndTenantId(request.getName(), tenantId)) {
+        String requestedName = request.getName().trim();
+        if (systemRole && !role.getName().equals(requestedName)) {
+            throw new BadRequestException("The seller role keeps its name; only its permissions can change");
+        }
+
+        if (!role.getName().equals(requestedName)
+                && roleRepository.existsByNameAndTenantId(requestedName, tenantId)) {
             throw new BadRequestException("Role name already exists");
         }
 
         Set<Permission> permissions = resolveTenantPermissions(request.getPermissionKeys());
         Map<String, Object> before = roleSnapshot(role);
 
-        role.setName(request.getName().trim());
+        if (!systemRole) {
+            role.setName(requestedName);
+        }
         role.setDescription(request.getDescription());
         role.setPermissions(permissions);
 

@@ -34,7 +34,7 @@ public class PurchaseOrderController {
     @GetMapping
     @PreAuthorize("hasPermission(null, 'orders:view')")
     public ResponseEntity<Page<PurchaseOrderResponse>> getAllOrders(
-            @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
+            @PageableDefault(size = 10, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
         return ResponseEntity.ok(purchaseOrderService.getAllOrders(pageable));
     }
     
@@ -45,7 +45,7 @@ public class PurchaseOrderController {
             @RequestParam(required = false) String supplierName,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime startDate,
             @RequestParam(required = false) @DateTimeFormat(iso = DateTimeFormat.ISO.DATE_TIME) LocalDateTime endDate,
-            @PageableDefault(size = 20, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
+            @PageableDefault(size = 10, sort = "createdAt", direction = Sort.Direction.DESC) Pageable pageable) {
         return ResponseEntity.ok(purchaseOrderService.searchOrders(status, supplierName, startDate, endDate, pageable));
     }
     

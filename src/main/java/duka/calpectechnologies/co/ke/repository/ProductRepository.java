@@ -1,7 +1,9 @@
 package duka.calpectechnologies.co.ke.repository;
 
 import duka.calpectechnologies.co.ke.entity.Product;
+import jakarta.persistence.LockModeType;
 import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
@@ -22,6 +24,12 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
     
     @Query("SELECT p FROM Product p WHERE p.id = :id AND p.tenantId = :tenantId")
     Optional<Product> findByIdAndTenantId(@Param("id") Long id, @Param("tenantId") Long tenantId);
+
+    // Row lock held while a photo slot is chosen, so simultaneous uploads cannot
+    // exceed the three-photo limit or reuse a slot.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM Product p WHERE p.id = :id AND p.tenantId = :tenantId")
+    Optional<Product> findForUpdate(@Param("id") Long id, @Param("tenantId") Long tenantId);
     
     @Query("SELECT p FROM Product p WHERE p.qrCodeValue = :qrCode AND p.tenantId = :tenantId")
     Optional<Product> findByQrCodeValueAndTenantId(@Param("qrCode") String qrCode, @Param("tenantId") Long tenantId);

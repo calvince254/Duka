@@ -34,6 +34,25 @@ public class AuthController {
     }
 
     /**
+     * Activates a self-registered account from the emailed verification link.
+     */
+    @GetMapping("/verify-email")
+    public ResponseEntity<Map<String, Object>> verifyEmail(@RequestParam("token") String token) {
+        return ResponseEntity.ok(Map.of("message", authService.verifyEmail(token)));
+    }
+
+    /**
+     * Re-sends the activation link for an unverified account.
+     */
+    @PostMapping("/resend-verification")
+    public ResponseEntity<Map<String, Object>> resendVerification(
+            @RequestBody Map<String, String> body) {
+        authService.resendVerification(body.get("email"));
+        return ResponseEntity.ok(Map.of("message",
+                "If this email needs verification, a new activation link is on its way."));
+    }
+
+    /**
      * Tells the public sign-up page whether self registration is open.
      */
     @GetMapping("/registration-status")
@@ -42,6 +61,27 @@ public class AuthController {
         return ResponseEntity.ok(Map.of(
                 "allowed", settings.isAllowSelfRegistration(),
                 "platformName", settings.getPlatformName()));
+    }
+
+    /**
+     * Sends a password reset link and code. Always returns the same message
+     * so the endpoint cannot be used to probe registered emails.
+     */
+    @PostMapping("/forgot-password")
+    public ResponseEntity<Map<String, Object>> forgotPassword(
+            @Valid @RequestBody ForgotPasswordRequest request) {
+        authService.requestPasswordReset(request.getEmail());
+        return ResponseEntity.ok(Map.of("message",
+                "If an account exists for this email, a password reset link and code are on their way."));
+    }
+
+    /**
+     * Completes a password reset using the emailed code.
+     */
+    @PostMapping("/reset-password")
+    public ResponseEntity<Map<String, Object>> resetPassword(
+            @Valid @RequestBody ResetPasswordRequest request) {
+        return ResponseEntity.ok(Map.of("message", authService.resetPassword(request)));
     }
 
     /**
@@ -61,6 +101,15 @@ public class AuthController {
             return forwarded.split(",")[0].trim();
         }
         return request.getRemoteAddr();
+    }
+
+    /**
+     * Exchanges a refresh token for a new access token. The mobile app calls
+     * this after a fingerprint check when its saved token has expired.
+     */
+    @PostMapping("/refresh")
+    public ResponseEntity<LoginResponse> refresh(@Valid @RequestBody RefreshTokenRequest request) {
+        return ResponseEntity.ok(authService.refresh(request.getRefreshToken()));
     }
 
     /**

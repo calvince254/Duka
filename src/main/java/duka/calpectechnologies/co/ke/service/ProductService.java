@@ -2,6 +2,7 @@ package duka.calpectechnologies.co.ke.service;
 
 import duka.calpectechnologies.co.ke.dto.BulkRestockRequest;
 import duka.calpectechnologies.co.ke.dto.ProductBatchRequest;
+import duka.calpectechnologies.co.ke.dto.ProductImageResponse;
 import duka.calpectechnologies.co.ke.dto.ProductRequest;
 import duka.calpectechnologies.co.ke.dto.ProductResponse;
 import duka.calpectechnologies.co.ke.dto.RestockRequest;
@@ -44,6 +45,7 @@ public class ProductService {
     private final StockLotRepository stockLotRepository;
     private final UserRepository userRepository;
     private final ReceiptStorageService receiptStorageService;
+    private final ProductImageService productImageService;
     private final AuditLogService auditLogService;
 
     /**
@@ -51,10 +53,7 @@ public class ProductService {
      */
     @Transactional(readOnly = true)
     public List<ProductResponse> getAllProducts(Long tenantId) {
-        return productRepository.findAllByTenantIdAndActiveTrue(tenantId)
-                .stream()
-                .map(this::toResponse)
-                .toList();
+        return toResponses(productRepository.findAllByTenantIdAndActiveTrue(tenantId));
     }
 
     /**
@@ -62,10 +61,7 @@ public class ProductService {
      */
     @Transactional(readOnly = true)
     public List<ProductResponse> getAllProductsForSync(Long tenantId) {
-        return productRepository.findAllByTenantId(tenantId)
-                .stream()
-                .map(this::toResponse)
-                .toList();
+        return toResponses(productRepository.findAllByTenantId(tenantId));
     }
 
     /**
@@ -309,10 +305,7 @@ public class ProductService {
      */
     @Transactional(readOnly = true)
     public List<ProductResponse> getLowStockProducts(Long tenantId, Integer threshold) {
-        return productRepository.findLowStockProducts(tenantId, threshold)
-                .stream()
-                .map(this::toResponse)
-                .toList();
+        return toResponses(productRepository.findLowStockProducts(tenantId, threshold));
     }
 
     /**
@@ -320,10 +313,7 @@ public class ProductService {
      */
     @Transactional(readOnly = true)
     public List<ProductResponse> searchProducts(Long tenantId, String search) {
-        return productRepository.searchByName(tenantId, search)
-                .stream()
-                .map(this::toResponse)
-                .toList();
+        return toResponses(productRepository.searchByName(tenantId, search));
     }
 
     /**
@@ -339,10 +329,8 @@ public class ProductService {
      */
     @Transactional(readOnly = true)
     public List<ProductResponse> getInventoryProducts(Long tenantId) {
-        return productRepository.findAllByTenantIdAndActiveTrueAndStockedTrueOrderByNameAsc(tenantId)
-                .stream()
-                .map(this::toResponse)
-                .toList();
+        return toResponses(
+                productRepository.findAllByTenantIdAndActiveTrueAndStockedTrueOrderByNameAsc(tenantId));
     }
 
     /**
@@ -522,6 +510,25 @@ public class ProductService {
     }
 
     private ProductResponse toResponse(Product product) {
+        return toResponse(product,
+                productImageService.listFor(product.getTenantId(), product.getId()));
+    }
+
+    /** Batch variant: loads each product's photos in a single query. */
+    private List<ProductResponse> toResponses(List<Product> products) {
+        if (products.isEmpty()) {
+            return List.of();
+        }
+        Long tenantId = products.get(0).getTenantId();
+        var imagesByProduct = productImageService.listForAll(
+                tenantId, products.stream().map(Product::getId).toList());
+        return products.stream()
+                .map(product -> toResponse(product,
+                        imagesByProduct.getOrDefault(product.getId(), List.of())))
+                .toList();
+    }
+
+    private ProductResponse toResponse(Product product, List<ProductImageResponse> images) {
         return ProductResponse.builder()
                 .id(product.getId())
                 .name(product.getName())
@@ -539,6 +546,7 @@ public class ProductService {
                 .qrLabeledQty(product.getQrLabeledQty())
                 .description(product.getDescription())
                 .active(product.getActive())
+                .images(images)
                 .createdAt(product.getCreatedAt())
                 .updatedAt(product.getUpdatedAt())
                 .build();

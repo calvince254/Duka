@@ -1,10 +1,12 @@
 package duka.calpectechnologies.co.ke.controller;
 
 import duka.calpectechnologies.co.ke.dto.ProductBatchRequest;
+import duka.calpectechnologies.co.ke.dto.ProductImageResponse;
 import duka.calpectechnologies.co.ke.dto.ProductRequest;
 import duka.calpectechnologies.co.ke.dto.ProductResponse;
 import duka.calpectechnologies.co.ke.dto.StockLotResponse;
 import duka.calpectechnologies.co.ke.security.TenantContext;
+import duka.calpectechnologies.co.ke.service.ProductImageService;
 import duka.calpectechnologies.co.ke.service.ProductService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -12,6 +14,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.multipart.MultipartFile;
 
 import java.util.List;
 
@@ -21,6 +24,7 @@ import java.util.List;
 public class ProductController {
 
     private final ProductService productService;
+    private final ProductImageService productImageService;
 
     @GetMapping
     @PreAuthorize("hasPermission(null, 'inventory:view')")
@@ -82,6 +86,33 @@ public class ProductController {
         Long tenantId = TenantContext.getCurrentTenant();
         productService.deleteProduct(id, tenantId);
         return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{id}/images")
+    @PreAuthorize("hasPermission(null, 'inventory:edit')")
+    public ResponseEntity<List<ProductImageResponse>> uploadProductImage(
+            @PathVariable Long id,
+            @RequestParam("file") MultipartFile file,
+            @RequestParam(value = "replaceImageId", required = false) Long replaceImageId) {
+        Long tenantId = TenantContext.getCurrentTenant();
+        return ResponseEntity.status(HttpStatus.CREATED)
+                .body(productImageService.storeImage(id, tenantId, file, replaceImageId));
+    }
+
+    @PostMapping("/{id}/images/{imageId}/primary")
+    @PreAuthorize("hasPermission(null, 'inventory:edit')")
+    public ResponseEntity<List<ProductImageResponse>> setPrimaryImage(
+            @PathVariable Long id, @PathVariable Long imageId) {
+        Long tenantId = TenantContext.getCurrentTenant();
+        return ResponseEntity.ok(productImageService.setPrimary(id, imageId, tenantId));
+    }
+
+    @DeleteMapping("/{id}/images/{imageId}")
+    @PreAuthorize("hasPermission(null, 'inventory:edit')")
+    public ResponseEntity<List<ProductImageResponse>> deleteProductImage(
+            @PathVariable Long id, @PathVariable Long imageId) {
+        Long tenantId = TenantContext.getCurrentTenant();
+        return ResponseEntity.ok(productImageService.deleteImage(id, imageId, tenantId));
     }
 
     @GetMapping("/stock-lots")

@@ -15,17 +15,21 @@ public class JwtTokenProvider {
 
     public static final String AUDIENCE_TENANT = "tenant";
     public static final String AUDIENCE_PLATFORM = "platform";
+    public static final String AUDIENCE_REFRESH = "refresh";
     
     private static final long GRACE_PERIOD_MS = 72 * 60 * 60 * 1000; // 72 hours
 
     private final SecretKey secretKey;
     private final long expirationMs;
+    private final long refreshExpirationMs;
 
     public JwtTokenProvider(
             @Value("${jwt.secret}") String secret,
-            @Value("${jwt.expiration}") long expirationMs) {
+            @Value("${jwt.expiration}") long expirationMs,
+            @Value("${jwt.refresh-expiration:2592000000}") long refreshExpirationMs) {
         this.secretKey = Keys.hmacShaKeyFor(secret.getBytes(StandardCharsets.UTF_8));
         this.expirationMs = expirationMs;
+        this.refreshExpirationMs = refreshExpirationMs;
     }
 
     /**
@@ -68,6 +72,26 @@ public class JwtTokenProvider {
                 .claim("sid", sessionId)
                 .claim("permissions", permissions)
                 .claim("roles", roles)
+                .issuedAt(now)
+                .expiration(expiryDate)
+                .signWith(secretKey)
+                .compact();
+    }
+
+    /**
+     * Generate a long-lived refresh token tied to the same single active
+     * session. Mobile clients redeem it for a new access token after the
+     * short-lived token expires.
+     */
+    public String generateRefreshToken(Long userId, Long tenantId, String sessionId) {
+        Date now = new Date();
+        Date expiryDate = new Date(now.getTime() + refreshExpirationMs);
+
+        return Jwts.builder()
+                .subject(userId.toString())
+                .audience().add(AUDIENCE_REFRESH).and()
+                .claim("tenantId", tenantId)
+                .claim("sid", sessionId)
                 .issuedAt(now)
                 .expiration(expiryDate)
                 .signWith(secretKey)
@@ -132,6 +156,10 @@ public class JwtTokenProvider {
         return "grace".equals(getAudienceFromToken(token));
     }
 
+    public boolean isRefreshToken(String token) {
+        return AUDIENCE_REFRESH.equals(getAudienceFromToken(token));
+    }
+
     public long getGracePeriodExpirationTime(String token) {
         Claims claims = parseToken(token);
         return claims.getExpiration().getTime();
@@ -152,6 +180,10 @@ public class JwtTokenProvider {
 
     public boolean validatePlatformToken(String token) {
         return validateToken(token) && isPlatformToken(token);
+    }
+
+    public boolean validateRefreshToken(String token) {
+        return validateToken(token) && isRefreshToken(token);
     }
 
     public long getExpirationMs() {

@@ -8,6 +8,7 @@ import duka.calpectechnologies.co.ke.entity.SaleLineItem;
 import duka.calpectechnologies.co.ke.entity.SaleRefund;
 import duka.calpectechnologies.co.ke.entity.StockLot;
 import duka.calpectechnologies.co.ke.entity.Subscription;
+import duka.calpectechnologies.co.ke.entity.TenantSettings;
 import duka.calpectechnologies.co.ke.entity.User;
 import duka.calpectechnologies.co.ke.exception.BadRequestException;
 import duka.calpectechnologies.co.ke.exception.ResourceNotFoundException;
@@ -16,6 +17,7 @@ import duka.calpectechnologies.co.ke.repository.SaleRefundRepository;
 import duka.calpectechnologies.co.ke.repository.SaleRepository;
 import duka.calpectechnologies.co.ke.repository.StockLotRepository;
 import duka.calpectechnologies.co.ke.repository.SubscriptionRepository;
+import duka.calpectechnologies.co.ke.repository.TenantSettingsRepository;
 import duka.calpectechnologies.co.ke.repository.UserRepository;
 import duka.calpectechnologies.co.ke.security.TenantContext;
 import lombok.RequiredArgsConstructor;
@@ -46,6 +48,7 @@ public class SaleService {
     private final StockLotRepository stockLotRepository;
     private final UserRepository userRepository;
     private final SubscriptionRepository subscriptionRepository;
+    private final TenantSettingsRepository tenantSettingsRepository;
     private final StockReservationService stockReservationService;
 
     // Default tax rate - will come from TenantSettings in Module 9
@@ -83,6 +86,15 @@ public class SaleService {
             }
         }
 
+        boolean hasShopLocation = tenantSettingsRepository.findByTenantId(tenantId)
+                .map(TenantSettings::getBusinessAddress)
+                .map(address -> !address.isBlank())
+                .orElse(false);
+        if (!hasShopLocation) {
+            throw new BadRequestException(
+                    "Add your shop location in Settings before you start selling.");
+        }
+
         ensureStockCovers(tenantId, request.getLineItems());
 
         // Build sale
@@ -104,22 +116,41 @@ public class SaleService {
             Product product = productRepository.findByIdAndTenantId(itemRequest.getProductId(), tenantId)
                     .orElseThrow(() -> new ResourceNotFoundException("Product", "id", itemRequest.getProductId()));
 
-            BigDecimal fallbackPrice = itemRequest.getUnitPrice() != null
-                    ? itemRequest.getUnitPrice()
+            BigDecimal requestedPrice = itemRequest.getUnitPrice();
+            BigDecimal fallbackPrice = requestedPrice != null
+                    ? requestedPrice
                     : product.getPrice();
             int requested = itemRequest.getQuantity();
             int remaining = requested;
 
+            // A line sold at a price that exists as a stock batch is bound to
+            // that batch: it can never draw from stock bought in at another price.
+            boolean priceBound = requestedPrice != null
+                    && stockLotRepository.countAtPrice(tenantId, product.getId(), requestedPrice) > 0;
+            long availableAtPrice = 0;
+            if (priceBound) {
+                availableAtPrice = stockLotRepository.sumRemainingAtPrice(
+                        tenantId, product.getId(), requestedPrice);
+                if (requested > availableAtPrice) {
+                    throw new BadRequestException(product.getName() + " only has "
+                            + availableAtPrice + " left at KES "
+                            + requestedPrice.stripTrailingZeros().toPlainString()
+                            + ". Stock priced differently cannot be used for this price.");
+                }
+            }
+
             // Stock that predates batches is sold first at the product's current price.
-            long openLotUnits = stockLotRepository.sumRemaining(tenantId, product.getId());
-            int onHand = product.getQuantity() == null ? 0 : product.getQuantity();
-            int legacyUnits = (int) Math.max(0, onHand - Math.min(openLotUnits, onHand));
-            int legacyTake = Math.min(remaining, legacyUnits);
-            if (legacyTake > 0) {
-                SaleLineItem line = buildLineItem(sale, product, legacyTake, fallbackPrice, product.getCostPrice());
-                sale.getLineItems().add(line);
-                grossTotal = grossTotal.add(line.getLineTotal());
-                remaining -= legacyTake;
+            if (!priceBound) {
+                long openLotUnits = stockLotRepository.sumRemaining(tenantId, product.getId());
+                int onHand = product.getQuantity() == null ? 0 : product.getQuantity();
+                int legacyUnits = (int) Math.max(0, onHand - Math.min(openLotUnits, onHand));
+                int legacyTake = Math.min(remaining, legacyUnits);
+                if (legacyTake > 0) {
+                    SaleLineItem line = buildLineItem(sale, product, legacyTake, fallbackPrice, product.getCostPrice());
+                    sale.getLineItems().add(line);
+                    grossTotal = grossTotal.add(line.getLineTotal());
+                    remaining -= legacyTake;
+                }
             }
 
             // Then consume batches oldest-first, each at the price it was stocked at.
@@ -131,12 +162,17 @@ public class SaleService {
                     if (remaining <= 0) {
                         break;
                     }
+                    if (priceBound && (lot.getSellingPrice() == null
+                            || lot.getSellingPrice().compareTo(requestedPrice) != 0)) {
+                        continue;
+                    }
                     int take = Math.min(remaining, lot.getQuantityRemaining());
                     if (take <= 0) {
                         continue;
                     }
-                    BigDecimal lotPrice = lot.getSellingPrice() != null
-                            ? lot.getSellingPrice() : fallbackPrice;
+                    BigDecimal lotPrice = priceBound
+                            ? requestedPrice
+                            : (lot.getSellingPrice() != null ? lot.getSellingPrice() : fallbackPrice);
                     BigDecimal lotCost = lot.getUnitCost() != null
                             ? lot.getUnitCost() : product.getCostPrice();
                     SaleLineItem line = buildLineItem(sale, product, take, lotPrice, lotCost);
@@ -146,10 +182,16 @@ public class SaleService {
                     stockLotRepository.save(lot);
                     remaining -= take;
                 }
+                if (priceBound && remaining > 0) {
+                    throw new BadRequestException(product.getName() + " only has "
+                            + availableAtPrice + " left at KES "
+                            + requestedPrice.stripTrailingZeros().toPlainString()
+                            + ". Stock priced differently cannot be used for this price.");
+                }
             }
 
             // Batches don't cover the sale (legacy drift): charge the fallback price.
-            if (remaining > 0) {
+            if (!priceBound && remaining > 0) {
                 SaleLineItem line = buildLineItem(sale, product, remaining, fallbackPrice, product.getCostPrice());
                 sale.getLineItems().add(line);
                 grossTotal = grossTotal.add(line.getLineTotal());

@@ -27,6 +27,10 @@ public class Tenant {
     @Column(unique = true)
     private String subdomain;
 
+    /** Signed public store handle; unique per tenant and used in /store/{code}. */
+    @Column(name = "store_code", unique = true, length = 13)
+    private String storeCode;
+
     @Column(name = "contact_email")
     private String contactEmail;
 

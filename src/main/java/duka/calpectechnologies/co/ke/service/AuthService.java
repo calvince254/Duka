@@ -2,14 +2,17 @@ package duka.calpectechnologies.co.ke.service;
 
 import duka.calpectechnologies.co.ke.dto.*;
 import duka.calpectechnologies.co.ke.entity.PlatformAdmin;
+import duka.calpectechnologies.co.ke.entity.Subscription;
 import duka.calpectechnologies.co.ke.entity.Tenant;
 import duka.calpectechnologies.co.ke.entity.User;
 import duka.calpectechnologies.co.ke.exception.BadRequestException;
 import duka.calpectechnologies.co.ke.exception.EmailNotVerifiedException;
 import duka.calpectechnologies.co.ke.exception.SessionConflictException;
+import duka.calpectechnologies.co.ke.exception.TenantInactiveException;
 import duka.calpectechnologies.co.ke.exception.UnauthorizedException;
 import duka.calpectechnologies.co.ke.repository.PlatformAdminRepository;
 import duka.calpectechnologies.co.ke.repository.RoleRepository;
+import duka.calpectechnologies.co.ke.repository.SubscriptionRepository;
 import duka.calpectechnologies.co.ke.repository.TenantRepository;
 import duka.calpectechnologies.co.ke.repository.UserRepository;
 import duka.calpectechnologies.co.ke.repository.UserRoleRepository;
@@ -36,6 +39,7 @@ public class AuthService {
     private final UserRepository userRepository;
     private final PlatformAdminRepository platformAdminRepository;
     private final TenantRepository tenantRepository;
+    private final SubscriptionRepository subscriptionRepository;
     private final RoleRepository roleRepository;
     private final UserRoleRepository userRoleRepository;
     private final PasswordEncoder passwordEncoder;
@@ -44,6 +48,7 @@ public class AuthService {
     private final PermissionService permissionService;
     private final EmailService emailService;
     private final AvatarStorageService avatarStorageService;
+    private final PlatformSettingsService platformSettingsService;
 
     @Value("${app.frontend.base-url:http://localhost:4200}")
     private String frontendBaseUrl;
@@ -114,6 +119,8 @@ public class AuthService {
                     user.getEmail());
         }
 
+        requireActiveTenant(user, role, ip);
+
         if (user.getCurrentSessionId() != null && !Boolean.TRUE.equals(request.getForceLogin())) {
             throw new SessionConflictException(
                     "This account is already signed in on another device or browser.");
@@ -164,6 +171,20 @@ public class AuthService {
     }
 
     /**
+     * A deactivated shop keeps its data but nobody may sign in or keep working
+     * until the platform reactivates it.
+     */
+    private Tenant requireActiveTenant(User user, String role, String ip) {
+        Tenant tenant = tenantRepository.findById(user.getTenantId()).orElse(null);
+        if (tenant == null || !tenant.isActive()) {
+            auditLogService.recordLogin(false, false, user.getTenantId(), user.getId(),
+                    user.getName(), user.getEmail(), role, "Shop deactivated", ip);
+            throw new TenantInactiveException(platformSettingsService.deactivationMessage());
+        }
+        return tenant;
+    }
+
+    /**
      * Validate token and get subscription status with grace period token
      */
     @Transactional(readOnly = true)
@@ -186,10 +207,17 @@ public class AuthService {
                     .message("Tenant not found")
                     .build();
         }
+        if (!tenant.isActive()) {
+            return ValidateTokenResponse.builder()
+                    .valid(false)
+                    .subscriptionStatus("inactive")
+                    .message(platformSettingsService.deactivationMessage())
+                    .build();
+        }
 
-        // TODO: Check subscription status once Subscription entity is created in Module 10
-        // For now, assume all tenants are active
-        String subscriptionStatus = "active";
+        Subscription subscription = subscriptionRepository.findByTenantId(tenantId).orElse(null);
+        String subscriptionStatus = subscription == null
+                ? "none" : subscription.getStatus().name().toLowerCase(Locale.ROOT);
 
         // Generate grace period token for offline use
         String gracePeriodToken = jwtTokenProvider.generateGracePeriodToken(userId, tenantId);
@@ -296,6 +324,11 @@ public class AuthService {
         if (sessionId == null || !sessionId.equals(user.getCurrentSessionId())) {
             throw new UnauthorizedException(
                     "This session was ended on another device. Sign in with your password.");
+        }
+
+        Tenant tenant = tenantRepository.findById(tenantId).orElse(null);
+        if (tenant == null || !tenant.isActive()) {
+            throw new TenantInactiveException(platformSettingsService.deactivationMessage());
         }
 
         String role = isOwner(user) ? "OWNER" : "SELLER";

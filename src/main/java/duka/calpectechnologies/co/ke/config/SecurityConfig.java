@@ -47,6 +47,7 @@ public class SecurityConfig {
                 .requestMatchers("/api/auth/platform/login").permitAll()
                 .requestMatchers("/api/product-images/**").permitAll()
                 .requestMatchers("/api/avatars/**").permitAll()
+                .requestMatchers("/api/store/**").permitAll()
                 .requestMatchers("/actuator/health").permitAll()
                 // Platform endpoints require platform token (enforced in filter)
                 .requestMatchers("/api/platform/**").authenticated()
@@ -61,7 +62,11 @@ public class SecurityConfig {
     @Bean
     public CorsConfigurationSource corsConfigurationSource() {
         CorsConfiguration configuration = new CorsConfiguration();
-        configuration.setAllowedOrigins(List.of("http://localhost:4200", "http://localhost:4201"));
+        configuration.setAllowedOrigins(List.of(
+                "http://localhost:4200",
+                "http://localhost:4201",
+                "https://duka.calpextechnologies.co.ke"
+        ));
         configuration.setAllowedMethods(Arrays.asList("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"));
         configuration.setAllowedHeaders(Arrays.asList("Authorization", "Content-Type", "X-Requested-With"));
         configuration.setExposedHeaders(List.of("Authorization"));

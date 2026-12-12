@@ -121,6 +121,9 @@ public class DataSeeder implements CommandLineRunner {
             // Reports permissions
             Permission.builder().key("reports:view").module("reports").description("View reports").displayOrder(1).build(),
 
+            // Messaging permissions
+            Permission.builder().key("messaging:view").module("messaging").description("View storefront inquiries").displayOrder(1).build(),
+
             // Audit permissions
             Permission.builder().key("audit:view").module("audit").description("View the audit log").displayOrder(1).build(),
 

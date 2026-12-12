@@ -10,6 +10,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
+import java.math.BigDecimal;
 import java.util.List;
 
 @Data
@@ -34,5 +35,12 @@ public class QrLabelSheetRequest {
         @Min(value = 1, message = "At least 1 label per item")
         @Max(value = 1000, message = "At most 1000 labels per item")
         private Integer count;
+
+        /** Selling price the labels are printed for; null uses the product's own QR. */
+        private BigDecimal price;
+
+        public Item(Long productId, Integer count) {
+            this(productId, count, null);
+        }
     }
 }

@@ -16,7 +16,6 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
@@ -65,14 +64,17 @@ public class ProductImageService {
     private final ProductImageRepository imageRepository;
     private final ProductRepository productRepository;
     private final AuditLogService auditLogService;
+    private final MediaUrlService mediaUrlService;
 
     public ProductImageService(ProductImageRepository imageRepository,
                                ProductRepository productRepository,
                                AuditLogService auditLogService,
+                               MediaUrlService mediaUrlService,
                                @Value("${duka.uploads.products-dir:uploads/products}") String productsDir) {
         this.imageRepository = imageRepository;
         this.productRepository = productRepository;
         this.auditLogService = auditLogService;
+        this.mediaUrlService = mediaUrlService;
         this.root = Paths.get(productsDir).toAbsolutePath().normalize();
     }
 
@@ -195,6 +197,12 @@ public class ProductImageService {
         imageRepository.delete(target);
         imageRepository.flush();
 
+        if (remaining.isEmpty() && Boolean.TRUE.equals(product.getOnline())) {
+            product.setOnline(false);
+            productRepository.save(product);
+            log.info("Product {} taken offline: last photo removed", productId);
+        }
+
         if (target.isPrimary() && !remaining.isEmpty()) {
             ProductImage promoted = remaining.stream()
                     .min(Comparator.comparing(ProductImage::getPosition))
@@ -294,10 +302,7 @@ public class ProductImageService {
     }
 
     private String publicUrl(String relativePath) {
-        return ServletUriComponentsBuilder.fromCurrentContextPath()
-                .path("/api/product-images/")
-                .path(relativePath)
-                .toUriString();
+        return mediaUrlService.absolute("/api/product-images/" + relativePath);
     }
 
     private int nextFreePosition(List<ProductImage> existing) {

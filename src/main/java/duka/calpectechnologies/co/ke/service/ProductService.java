@@ -3,6 +3,7 @@ package duka.calpectechnologies.co.ke.service;
 import duka.calpectechnologies.co.ke.dto.BulkRestockRequest;
 import duka.calpectechnologies.co.ke.dto.ProductBatchRequest;
 import duka.calpectechnologies.co.ke.dto.ProductImageResponse;
+import duka.calpectechnologies.co.ke.dto.ProductOnlineRequest;
 import duka.calpectechnologies.co.ke.dto.ProductRequest;
 import duka.calpectechnologies.co.ke.dto.ProductResponse;
 import duka.calpectechnologies.co.ke.dto.RestockRequest;
@@ -10,6 +11,7 @@ import duka.calpectechnologies.co.ke.dto.RestockResponse;
 import duka.calpectechnologies.co.ke.dto.StockLotResponse;
 import duka.calpectechnologies.co.ke.dto.StockMovementResponse;
 import duka.calpectechnologies.co.ke.entity.Product;
+import duka.calpectechnologies.co.ke.entity.QrLabelToken;
 import duka.calpectechnologies.co.ke.entity.StockLot;
 import duka.calpectechnologies.co.ke.entity.StockMovement;
 import duka.calpectechnologies.co.ke.entity.User;
@@ -33,6 +35,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.stream.Collectors;
 
 @Service
 @RequiredArgsConstructor
@@ -41,6 +44,7 @@ public class ProductService {
 
     private final ProductRepository productRepository;
     private final QrCodeTokenService qrCodeTokenService;
+    private final QrLabelTokenService qrLabelTokenService;
     private final StockMovementRepository stockMovementRepository;
     private final StockLotRepository stockLotRepository;
     private final UserRepository userRepository;
@@ -76,7 +80,8 @@ public class ProductService {
 
     /**
      * Get product by QR token. The token must be valid and belong to the current tenant;
-     * other tenants' codes and forged codes resolve to "not found".
+     * other tenants' codes and forged codes resolve to "not found". A price-bound label
+     * token returns the product priced at the selling price it was printed with.
      */
     @Transactional(readOnly = true)
     public ProductResponse getProductByQrCode(String qrCode, Long tenantId) {
@@ -84,8 +89,23 @@ public class ProductService {
             throw new ResourceNotFoundException("Product", "qrCode", "unreadable");
         }
         Product product = productRepository.findByQrCodeValueAndTenantId(qrCode, tenantId)
+                .orElse(null);
+        if (product != null) {
+            return toResponse(product);
+        }
+        QrLabelToken labelToken = qrLabelTokenService.resolve(qrCode, tenantId);
+        if (labelToken == null) {
+            throw new ResourceNotFoundException("Product", "qrCode", "unreadable");
+        }
+        Product labeled = productRepository.findByIdAndTenantId(labelToken.getProductId(), tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Product", "qrCode", "unreadable"));
-        return toResponse(product);
+        // Labels only sell what is on hand at the price they were printed for.
+        int remainingAtPrice = qrLabelTokenService.remainingAtPrice(
+                tenantId, labeled.getId(), labelToken.getSellingPrice());
+        return toResponse(labeled,
+                productImageService.listFor(labeled.getTenantId(), labeled.getId()),
+                labelToken.getSellingPrice(),
+                remainingAtPrice);
     }
 
     /**
@@ -93,6 +113,10 @@ public class ProductService {
      */
     @Transactional
     public ProductResponse createProduct(ProductRequest request, Long tenantId) {
+        if (Boolean.TRUE.equals(request.getOnline())) {
+            throw new BadRequestException(
+                    "Add at least one photo before putting a product on your store");
+        }
         String requestedSku = trimToNull(request.getSku());
         String sku;
         if (requestedSku == null) {
@@ -123,6 +147,7 @@ public class ProductService {
                 .qrLabeledQty(0)
                 .description(trimToNull(request.getDescription()))
                 .active(request.getActive() == null || request.getActive())
+                .online(Boolean.TRUE.equals(request.getOnline()))
                 .build();
 
         Product savedProduct = productRepository.save(product);
@@ -139,6 +164,10 @@ public class ProductService {
      */
     @Transactional
     public List<ProductResponse> createProductGroup(ProductBatchRequest request, Long tenantId) {
+        if (Boolean.TRUE.equals(request.getOnline())) {
+            throw new BadRequestException(
+                    "Add at least one photo before putting a product on your store");
+        }
         String groupName = request.getName().trim();
         Set<String> seenSkus = new HashSet<>();
         List<Product> products = new ArrayList<>();
@@ -178,6 +207,7 @@ public class ProductService {
                     .qrLabeledQty(0)
                     .description(trimToNull(request.getDescription()))
                     .active(request.getActive() == null || request.getActive())
+                    .online(Boolean.TRUE.equals(request.getOnline()))
                     .build());
         }
 
@@ -190,6 +220,87 @@ public class ProductService {
         auditLogService.recordTenantAction("product", null, "CREATE",
                 "Product group " + groupName + " created with " + saved.size() + " variants",
                 null, after);
+
+        return saved.stream().map(this::toResponse).toList();
+    }
+
+    /**
+     * Turn an existing simple product into a variant group. The original row
+     * becomes the first variant and keeps its stock, photos, prices and QR
+     * token; the remaining labels are created as zero-stock variant rows.
+     */
+    @Transactional
+    public List<ProductResponse> addVariantsToProduct(Long productId, List<String> labels, Long tenantId) {
+        Product product = productRepository.findByIdAndTenantId(productId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
+        if (trimToNull(product.getGroupName()) != null) {
+            throw new BadRequestException("This product already has variants");
+        }
+
+        List<String> cleanLabels = new ArrayList<>();
+        Set<String> seen = new HashSet<>();
+        for (String label : labels) {
+            String value = label == null ? "" : label.trim();
+            if (value.isEmpty()) {
+                throw new BadRequestException("Variant labels cannot be empty");
+            }
+            if (!seen.add(value.toLowerCase(Locale.ROOT))) {
+                throw new BadRequestException("Duplicate variant label: " + value);
+            }
+            cleanLabels.add(value);
+        }
+        if (cleanLabels.isEmpty()) {
+            throw new BadRequestException("Add at least one variant label");
+        }
+
+        String groupName = product.getName().trim();
+        Map<String, Object> before = snapshot(product);
+
+        List<Product> created = new ArrayList<>();
+        for (int i = 1; i < cleanLabels.size(); i++) {
+            String label = cleanLabels.get(i);
+            String base = skuBase(groupName + "-" + label);
+            String sku = base;
+            int suffix = 2;
+            while (productRepository.existsBySku(sku)) {
+                sku = base + "-" + suffix++;
+            }
+            created.add(Product.builder()
+                    .tenantId(tenantId)
+                    .name(groupName + " (" + label + ")")
+                    .groupName(groupName)
+                    .variantAttributes(label)
+                    .sku(sku)
+                    .category(product.getCategory())
+                    .type(product.getType())
+                    .price(BigDecimal.ZERO)
+                    .quantity(0)
+                    .unit(product.getUnit())
+                    .stocked(false)
+                    .qrCodeValue(qrCodeTokenService.createToken(tenantId))
+                    .qrLabeledQty(0)
+                    .description(product.getDescription())
+                    .active(product.getActive())
+                    .online(false)
+                    .build());
+        }
+
+        String firstLabel = cleanLabels.get(0);
+        product.setGroupName(groupName);
+        product.setVariantAttributes(firstLabel);
+        product.setName(groupName + " (" + firstLabel + ")");
+
+        List<Product> saved = new ArrayList<>();
+        saved.add(productRepository.save(product));
+        saved.addAll(productRepository.saveAll(created));
+
+        Map<String, Object> after = new HashMap<>();
+        after.put("groupName", groupName);
+        after.put("variants", saved.stream().map(Product::getName).toList());
+        auditLogService.recordTenantAction("product", productId, "UPDATE",
+                "Product " + groupName + " converted to a variant group", before, after);
+        log.info("Converted product {} into group '{}' with {} variants for tenant {}",
+                productId, groupName, saved.size(), tenantId);
 
         return saved.stream().map(this::toResponse).toList();
     }
@@ -236,6 +347,15 @@ public class ProductService {
         if (request.getActive() != null) {
             product.setActive(request.getActive());
         }
+        if (Boolean.TRUE.equals(request.getOnline())
+                && !Boolean.TRUE.equals(product.getOnline())
+                && productImageService.listFor(tenantId, product.getId()).isEmpty()) {
+            throw new BadRequestException(
+                    "Add at least one photo before putting " + product.getName() + " on your store");
+        }
+        if (request.getOnline() != null) {
+            product.setOnline(request.getOnline());
+        }
 
         Product savedProduct = productRepository.save(product);
         log.info("Product updated: {} for tenant {}", savedProduct.getName(), tenantId);
@@ -243,6 +363,61 @@ public class ProductService {
                 "Product " + savedProduct.getName() + " updated", before, snapshot(savedProduct));
 
         return toResponse(savedProduct);
+    }
+
+    /**
+     * Publish or unpublish a product on the public store. When the product has
+     * variants, variantIds selects exactly which variants go online; an omitted
+     * list applies the state to the whole product.
+     */
+    @Transactional
+    public List<ProductResponse> setOnline(Long productId, ProductOnlineRequest request, Long tenantId) {
+        Product product = productRepository.findByIdAndTenantId(productId, tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
+        boolean online = Boolean.TRUE.equals(request.getOnline());
+
+        String groupName = trimToNull(product.getGroupName());
+        List<Product> family = groupName == null
+                ? List.of(product)
+                : productRepository.findAllByTenantIdAndGroupName(tenantId, groupName);
+
+        Set<Long> selected = request.getVariantIds() == null
+                ? null : new HashSet<>(request.getVariantIds());
+        if (online && selected != null && !selected.isEmpty()) {
+            Set<Long> familyIds = family.stream().map(Product::getId).collect(Collectors.toSet());
+            if (!familyIds.containsAll(selected)) {
+                throw new BadRequestException("Selected variants do not belong to this product");
+            }
+        }
+
+        if (online) {
+            boolean familyHasPhoto = family.stream()
+                    .anyMatch(member -> !productImageService.listFor(tenantId, member.getId()).isEmpty());
+            if (!familyHasPhoto) {
+                throw new BadRequestException("Add at least one photo before publishing: "
+                        + product.getName());
+            }
+        }
+
+        for (Product member : family) {
+            boolean memberOnline = online && (selected == null || selected.contains(member.getId()));
+            member.setOnline(memberOnline);
+        }
+        List<Product> saved = productRepository.saveAll(family);
+
+        Map<String, Object> after = new HashMap<>();
+        after.put("online", online);
+        after.put("variants", saved.stream()
+                .filter(member -> Boolean.TRUE.equals(member.getOnline()))
+                .map(Product::getName)
+                .toList());
+        auditLogService.recordTenantAction("product", productId, "UPDATE",
+                online ? "Product " + product.getName() + " published online"
+                        : "Product " + product.getName() + " taken offline",
+                Map.of("online", false), after);
+        log.info("Online={} set for product {} ({} rows) for tenant {}",
+                online, product.getName(), saved.size(), tenantId);
+        return saved.stream().map(this::toResponse).toList();
     }
 
     /**
@@ -529,6 +704,17 @@ public class ProductService {
     }
 
     private ProductResponse toResponse(Product product, List<ProductImageResponse> images) {
+        return toResponse(product, images, null);
+    }
+
+    /** {@code priceOverride} is set only when a price-bound label token was scanned. */
+    private ProductResponse toResponse(Product product, List<ProductImageResponse> images,
+                                       BigDecimal priceOverride) {
+        return toResponse(product, images, priceOverride, null);
+    }
+
+    private ProductResponse toResponse(Product product, List<ProductImageResponse> images,
+                                       BigDecimal priceOverride, Integer quantityOverride) {
         return ProductResponse.builder()
                 .id(product.getId())
                 .name(product.getName())
@@ -537,15 +723,16 @@ public class ProductService {
                 .type(product.getType())
                 .groupName(product.getGroupName())
                 .variantAttributes(product.getVariantAttributes())
-                .price(product.getPrice())
+                .price(priceOverride != null ? priceOverride : product.getPrice())
                 .costPrice(product.getCostPrice())
-                .quantity(product.getQuantity())
+                .quantity(quantityOverride != null ? quantityOverride : product.getQuantity())
                 .unit(product.getUnit())
                 .stocked(Boolean.TRUE.equals(product.getStocked()))
                 .qrCodeValue(product.getQrCodeValue())
                 .qrLabeledQty(product.getQrLabeledQty())
                 .description(product.getDescription())
                 .active(product.getActive())
+                .online(Boolean.TRUE.equals(product.getOnline()))
                 .images(images)
                 .createdAt(product.getCreatedAt())
                 .updatedAt(product.getUpdatedAt())
@@ -566,6 +753,7 @@ public class ProductService {
         map.put("unit", product.getUnit());
         map.put("description", product.getDescription());
         map.put("active", product.isActive());
+        map.put("online", Boolean.TRUE.equals(product.getOnline()));
         return map;
     }
 

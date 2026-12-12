@@ -1,7 +1,9 @@
 package duka.calpectechnologies.co.ke.controller;
 
+import duka.calpectechnologies.co.ke.dto.AddVariantsRequest;
 import duka.calpectechnologies.co.ke.dto.ProductBatchRequest;
 import duka.calpectechnologies.co.ke.dto.ProductImageResponse;
+import duka.calpectechnologies.co.ke.dto.ProductOnlineRequest;
 import duka.calpectechnologies.co.ke.dto.ProductRequest;
 import duka.calpectechnologies.co.ke.dto.ProductResponse;
 import duka.calpectechnologies.co.ke.dto.StockLotResponse;
@@ -71,6 +73,16 @@ public class ProductController {
                 .body(productService.createProductGroup(request, tenantId));
     }
 
+    @PostMapping("/{id}/variants")
+    @PreAuthorize("hasPermission(null, 'inventory:edit')")
+    public ResponseEntity<List<ProductResponse>> addVariants(
+            @PathVariable Long id,
+            @Valid @RequestBody AddVariantsRequest request) {
+        Long tenantId = TenantContext.getCurrentTenant();
+        return ResponseEntity.ok(
+                productService.addVariantsToProduct(id, request.getLabels(), tenantId));
+    }
+
     @PutMapping("/{id}")
     @PreAuthorize("hasPermission(null, 'inventory:edit')")
     public ResponseEntity<ProductResponse> updateProduct(
@@ -78,6 +90,15 @@ public class ProductController {
             @Valid @RequestBody ProductRequest request) {
         Long tenantId = TenantContext.getCurrentTenant();
         return ResponseEntity.ok(productService.updateProduct(id, request, tenantId));
+    }
+
+    @PutMapping("/{id}/online")
+    @PreAuthorize("hasPermission(null, 'inventory:edit')")
+    public ResponseEntity<List<ProductResponse>> setOnline(
+            @PathVariable Long id,
+            @RequestBody ProductOnlineRequest request) {
+        Long tenantId = TenantContext.getCurrentTenant();
+        return ResponseEntity.ok(productService.setOnline(id, request, tenantId));
     }
 
     @DeleteMapping("/{id}")

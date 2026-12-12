@@ -91,7 +91,7 @@ public class QrCodeTokenService {
         }
     }
 
-    private static String encodeBase32(byte[] data) {
+    static String encodeBase32(byte[] data) {
         StringBuilder out = new StringBuilder(TOKEN_CHARS);
         int buffer = 0;
         int bits = 0;
@@ -109,7 +109,7 @@ public class QrCodeTokenService {
         return out.toString();
     }
 
-    private static byte[] decodeBase32(String value) {
+    static byte[] decodeBase32(String value) {
         byte[] out = new byte[value.length() * 5 / 8];
         int buffer = 0;
         int bits = 0;
@@ -139,7 +139,7 @@ public class QrCodeTokenService {
         return -1;
     }
 
-    private static byte[] sha256(String value) {
+    static byte[] sha256(String value) {
         try {
             return MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
         } catch (Exception e) {

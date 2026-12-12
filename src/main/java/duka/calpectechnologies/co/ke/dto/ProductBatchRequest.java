@@ -36,6 +36,8 @@ public class ProductBatchRequest {
 
     private Boolean active;
 
+    private Boolean online;
+
     @NotEmpty(message = "At least one variant is required")
     @Valid
     private List<Variant> variants;

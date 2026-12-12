@@ -17,7 +17,11 @@ import java.util.Optional;
 public interface ProductRepository extends JpaRepository<Product, Long> {
     
     List<Product> findAllByTenantIdAndActiveTrue(Long tenantId);
-    
+
+    List<Product> findAllByTenantIdAndActiveTrueAndOnlineTrue(Long tenantId);
+
+    List<Product> findAllByTenantIdAndGroupName(Long tenantId, String groupName);
+
     List<Product> findAllByTenantId(Long tenantId);
     
     List<Product> findAllByTenantIdAndActiveTrueAndStockedTrueOrderByNameAsc(Long tenantId);

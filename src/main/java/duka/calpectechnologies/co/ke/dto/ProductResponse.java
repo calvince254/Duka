@@ -31,6 +31,7 @@ public class ProductResponse {
     private Integer qrLabeledQty;
     private String description;
     private Boolean active;
+    private Boolean online;
     private List<ProductImageResponse> images;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

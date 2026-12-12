@@ -9,6 +9,8 @@ import duka.calpectechnologies.co.ke.security.TenantContext;
 import duka.calpectechnologies.co.ke.service.ProductService;
 import duka.calpectechnologies.co.ke.service.QrCodeService;
 import duka.calpectechnologies.co.ke.service.QrCodeService.ProductLabel;
+import duka.calpectechnologies.co.ke.service.QrLabelTokenService;
+import duka.calpectechnologies.co.ke.service.TenantService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
 import org.springframework.http.HttpHeaders;
@@ -18,6 +20,7 @@ import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -32,19 +35,30 @@ public class QrCodeController {
 
     private final QrCodeService qrCodeService;
     private final ProductService productService;
+    private final QrLabelTokenService qrLabelTokenService;
+    private final TenantService tenantService;
 
     /**
      * Download a single product QR code as png, jpg, svg or pdf.
      * For pdf, {@code count} controls how many grid labels the sheet contains.
+     * A {@code price} pins the labels to that selling price, so scanning shows it.
      */
     @GetMapping("/generate/{productId}")
     @PreAuthorize("hasPermission(null, 'qrcode:generate')")
     public ResponseEntity<byte[]> generateQrCode(@PathVariable Long productId,
                                                  @RequestParam(defaultValue = "png") String format,
-                                                 @RequestParam(defaultValue = "1") int count)
+                                                 @RequestParam(defaultValue = "1") int count,
+                                                 @RequestParam(required = false) BigDecimal price)
             throws WriterException, IOException {
         Long tenantId = TenantContext.getCurrentTenant();
         ProductResponse product = productService.getProduct(productId, tenantId);
+
+        String qrToken = product.getQrCodeValue();
+        int available = product.getQuantity() == null ? 0 : product.getQuantity();
+        if (price != null) {
+            qrToken = qrLabelTokenService.getOrCreate(tenantId, productId, price).getQrToken();
+            available = Math.min(available, qrLabelTokenService.remainingAtPrice(tenantId, productId, price));
+        }
 
         String normalized = format.toLowerCase(Locale.ROOT);
         byte[] content;
@@ -53,18 +67,17 @@ public class QrCodeController {
 
         switch (normalized) {
             case "jpg", "jpeg" -> {
-                content = qrCodeService.generateQrJpeg(product.getQrCodeValue());
+                content = qrCodeService.generateQrJpeg(qrToken);
                 contentType = MediaType.IMAGE_JPEG;
                 extension = "jpg";
             }
             case "svg" -> {
-                content = qrCodeService.generateQrSvg(product.getQrCodeValue())
+                content = qrCodeService.generateQrSvg(qrToken)
                         .getBytes(StandardCharsets.UTF_8);
                 contentType = MediaType.parseMediaType("image/svg+xml");
                 extension = "svg";
             }
             case "pdf" -> {
-                int available = product.getQuantity() == null ? 0 : product.getQuantity();
                 if (available < 1) {
                     throw new BadRequestException(
                             "No stock on hand to label for " + product.getName());
@@ -72,14 +85,14 @@ public class QrCodeController {
                 int copies = Math.min(Math.min(Math.max(count, 1), available), 1000);
                 List<ProductLabel> pdfLabels = new ArrayList<>(copies);
                 for (int i = 0; i < copies; i++) {
-                    pdfLabels.add(toLabel(product));
+                    pdfLabels.add(toLabel(product, qrToken));
                 }
-                content = qrCodeService.generatePrintSheet(pdfLabels, true);
+                content = qrCodeService.generatePrintSheet(pdfLabels, true, shopLabel(tenantId));
                 contentType = MediaType.APPLICATION_PDF;
                 extension = "pdf";
             }
             default -> {
-                content = qrCodeService.generateQrCode(product.getQrCodeValue());
+                content = qrCodeService.generateQrCode(qrToken);
                 contentType = MediaType.IMAGE_PNG;
                 extension = "png";
             }
@@ -88,7 +101,7 @@ public class QrCodeController {
         return ResponseEntity.ok()
                 .contentType(contentType)
                 .header(HttpHeaders.CONTENT_DISPOSITION,
-                        "attachment; filename=\"qr-" + product.getQrCodeValue() + "." + extension + "\"")
+                        "attachment; filename=\"qr-" + qrToken + "." + extension + "\"")
                 .body(content);
     }
 
@@ -125,7 +138,8 @@ public class QrCodeController {
                     "No new QR labels to generate. All selected items are already labeled - add stock or reset labels to reprint.");
         }
 
-        byte[] pdfContent = qrCodeService.generatePrintSheet(labels, Boolean.TRUE.equals(request.getIncludeLabel()));
+        byte[] pdfContent = qrCodeService.generatePrintSheet(labels,
+                Boolean.TRUE.equals(request.getIncludeLabel()), shopLabel(tenantId));
         generatedUpTo.forEach((productId, quantity) ->
                 productService.markQrLabelsGenerated(productId, tenantId, quantity));
 
@@ -151,17 +165,25 @@ public class QrCodeController {
         for (QrLabelSheetRequest.Item item : request.getItems()) {
             ProductResponse product = productService.getProduct(item.getProductId(), tenantId);
             int available = product.getQuantity() == null ? 0 : product.getQuantity();
+            String qrToken = product.getQrCodeValue();
+            if (item.getPrice() != null) {
+                qrToken = qrLabelTokenService
+                        .getOrCreate(tenantId, item.getProductId(), item.getPrice())
+                        .getQrToken();
+                available = Math.min(available,
+                        qrLabelTokenService.remainingAtPrice(tenantId, item.getProductId(), item.getPrice()));
+            }
             if (available < 1) {
                 throw new BadRequestException(
                         "No stock on hand to label for " + product.getName());
             }
             int copies = Math.min(Math.min(Math.max(item.getCount(), 1), available), 1000);
             for (int i = 0; i < copies; i++) {
-                labels.add(toLabel(product));
+                labels.add(toLabel(product, qrToken));
             }
         }
 
-        byte[] pdfContent = qrCodeService.generatePrintSheet(labels, true);
+        byte[] pdfContent = qrCodeService.generatePrintSheet(labels, true, shopLabel(tenantId));
 
         return ResponseEntity.ok()
                 .contentType(MediaType.APPLICATION_PDF)
@@ -182,16 +204,32 @@ public class QrCodeController {
     }
 
     /**
+     * Footer brand on printed labels: the shop's own business name (first word),
+     * never the platform name.
+     */
+    private String shopLabel(Long tenantId) {
+        String name = tenantService.getTenantById(tenantId).getName();
+        if (name == null || name.isBlank()) {
+            return "";
+        }
+        return name.trim().split("\\s+")[0];
+    }
+
+    /**
      * Label title is the family name with the variant detail on its own line,
      * so variants that share a long name prefix stay distinguishable on printouts.
      */
     private ProductLabel toLabel(ProductResponse product) {
+        return toLabel(product, product.getQrCodeValue());
+    }
+
+    private ProductLabel toLabel(ProductResponse product, String qrToken) {
         String title = product.getGroupName() != null && !product.getGroupName().isBlank()
                 ? product.getGroupName()
                 : product.getName();
         String detail = product.getVariantAttributes() != null && !product.getVariantAttributes().isBlank()
                 ? product.getVariantAttributes()
                 : product.getCategory();
-        return new ProductLabel(product.getQrCodeValue(), title, detail);
+        return new ProductLabel(qrToken, title, detail);
     }
 }

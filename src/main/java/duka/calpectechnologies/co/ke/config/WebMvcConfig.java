@@ -35,6 +35,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
                 .excludePathPatterns(
                         "/api/auth/**",
                         "/api/platform/**",
+                        "/api/store/**",
                         "/api/tenant-subscription/**");
     }
 }

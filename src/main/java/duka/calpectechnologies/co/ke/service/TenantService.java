@@ -49,6 +49,7 @@ public class TenantService {
     private final AuditLogService auditLogService;
     private final EmailService emailService;
     private final PasswordEncoder passwordEncoder;
+    private final StoreTokenService storeTokenService;
 
     @Value("${app.frontend.base-url:http://localhost:4200}")
     private String frontendBaseUrl;
@@ -96,6 +97,11 @@ public class TenantService {
                 .build();
 
         Tenant savedTenant = tenantRepository.save(tenant);
+        // The store code is derived from the generated tenant id, so it can only
+        // be stamped once the row exists. The unique column guarantees no two
+        // shops ever share a storefront link.
+        savedTenant.setStoreCode(storeTokenService.create(savedTenant.getId()));
+        savedTenant = tenantRepository.save(savedTenant);
         log.info("Tenant created: {} (ID: {})", savedTenant.getName(), savedTenant.getId());
 
         // Create default subscription using the platform-configured trial package (fallback 14 days)

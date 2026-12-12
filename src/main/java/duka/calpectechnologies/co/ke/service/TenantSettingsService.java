@@ -1,5 +1,6 @@
 package duka.calpectechnologies.co.ke.service;
 
+import duka.calpectechnologies.co.ke.dto.ShopLocation;
 import duka.calpectechnologies.co.ke.dto.TenantSettingsRequest;
 import duka.calpectechnologies.co.ke.dto.TenantSettingsResponse;
 import duka.calpectechnologies.co.ke.entity.TenantSettings;
@@ -8,10 +9,13 @@ import duka.calpectechnologies.co.ke.exception.ResourceNotFoundException;
 import duka.calpectechnologies.co.ke.repository.TenantSettingsRepository;
 import duka.calpectechnologies.co.ke.repository.UserRepository;
 import duka.calpectechnologies.co.ke.security.TenantContext;
+import duka.calpectechnologies.co.ke.util.ShopLocations;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 @Service
@@ -80,11 +84,26 @@ public class TenantSettingsService {
         if (request.getBusinessAddress() != null) {
             settings.setBusinessAddress(request.getBusinessAddress());
         }
+        if (request.getBusinessLocations() != null) {
+            List<ShopLocation> locations = cleanLocations(request.getBusinessLocations());
+            settings.setBusinessLocations(ShopLocations.write(locations));
+            // Receipts still print one address: keep it in step with the first listed address.
+            locations.stream()
+                    .map(ShopLocation::getAddress)
+                    .filter(address -> address != null && !address.isBlank())
+                    .findFirst()
+                    .ifPresent(settings::setBusinessAddress);
+        }
         if (request.getTaxId() != null) {
             settings.setTaxId(request.getTaxId());
         }
         if (request.getTaxRate() != null) {
             settings.setTaxRate(request.getTaxRate());
+        }
+        boolean hasAddress = settings.getBusinessAddress() != null && !settings.getBusinessAddress().isBlank();
+        if (!hasAddress && ShopLocations.read(settings.getBusinessLocations()).isEmpty()) {
+            throw new BadRequestException(
+                    "Add your shop location before you start selling.");
         }
         
         TenantSettings saved = tenantSettingsRepository.save(settings);
@@ -124,6 +143,40 @@ public class TenantSettingsService {
                 .build();
     }
     
+    private List<ShopLocation> cleanLocations(List<ShopLocation> locations) {
+        if (locations.size() > 10) {
+            throw new BadRequestException("Add at most 10 shop locations.");
+        }
+        List<ShopLocation> cleaned = new ArrayList<>();
+        for (ShopLocation location : ShopLocations.normalize(locations)) {
+            if (location == null) {
+                continue;
+            }
+            String name = location.getName() == null ? null : location.getName().trim();
+            String address = location.getAddress() == null ? null : location.getAddress().trim();
+            String phone = location.getPhone() == null ? null : location.getPhone().trim();
+            if ((name == null || name.isEmpty())
+                    && (address == null || address.isEmpty())
+                    && (phone == null || phone.isEmpty())) {
+                continue;
+            }
+            if (name != null && name.length() > 120) {
+                throw new BadRequestException("A shop name must be at most 120 characters.");
+            }
+            if (address != null && address.length() > 300) {
+                throw new BadRequestException("A shop address must be at most 300 characters.");
+            }
+            if (phone != null && phone.length() > 50) {
+                throw new BadRequestException("A shop phone must be at most 50 characters.");
+            }
+            cleaned.add(new ShopLocation(
+                    name == null || name.isEmpty() ? null : name,
+                    address == null || address.isEmpty() ? null : address,
+                    phone == null || phone.isEmpty() ? null : phone));
+        }
+        return cleaned;
+    }
+
     private Map<String, Object> snapshot(TenantSettings settings) {
         Map<String, Object> map = new HashMap<>();
         map.put("syncMode", settings.getSyncMode() != null ? settings.getSyncMode().name() : null);
@@ -134,6 +187,7 @@ public class TenantSettingsService {
         map.put("businessName", settings.getBusinessName());
         map.put("businessPhone", settings.getBusinessPhone());
         map.put("businessAddress", settings.getBusinessAddress());
+        map.put("businessLocations", settings.getBusinessLocations());
         map.put("taxId", settings.getTaxId());
         map.put("taxRate", settings.getTaxRate());
         return map;
@@ -151,6 +205,7 @@ public class TenantSettingsService {
         response.setBusinessName(settings.getBusinessName());
         response.setBusinessPhone(settings.getBusinessPhone());
         response.setBusinessAddress(settings.getBusinessAddress());
+        response.setBusinessLocations(ShopLocations.read(settings.getBusinessLocations()));
         response.setTaxId(settings.getTaxId());
         response.setTaxRate(settings.getTaxRate());
         response.setUpdatedAt(settings.getUpdatedAt());

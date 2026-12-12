@@ -7,7 +7,6 @@ import net.coobird.thumbnailator.Thumbnails;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
-import org.springframework.web.servlet.support.ServletUriComponentsBuilder;
 
 import javax.imageio.IIOImage;
 import javax.imageio.ImageIO;
@@ -39,10 +38,13 @@ public class AvatarStorageService {
     private static final float JPEG_QUALITY = 0.85f;
 
     private final Path root;
+    private final MediaUrlService mediaUrlService;
 
     public AvatarStorageService(
-            @Value("${duka.uploads.avatars-dir:uploads/avatars}") String avatarsDir) {
+            @Value("${duka.uploads.avatars-dir:uploads/avatars}") String avatarsDir,
+            MediaUrlService mediaUrlService) {
         this.root = Paths.get(avatarsDir).toAbsolutePath().normalize();
+        this.mediaUrlService = mediaUrlService;
     }
 
     /** Saves the photo and returns the relative path stored on the user row. */
@@ -74,10 +76,7 @@ public class AvatarStorageService {
         if (relativePath == null || relativePath.isBlank()) {
             return null;
         }
-        return ServletUriComponentsBuilder.fromCurrentContextPath()
-                .path("/api/avatars/")
-                .path(relativePath)
-                .toUriString();
+        return mediaUrlService.absolute("/api/avatars/" + relativePath);
     }
 
     /** Resolves a stored file for public serving; anything outside the upload root is rejected. */

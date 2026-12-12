@@ -39,6 +39,10 @@ public class TenantSettings {
     @Column(name = "business_address", length = 500)
     private String businessAddress;
 
+    // JSON array of {name, address} for every physical shop the owner lists.
+    @Column(name = "business_locations", length = 2000)
+    private String businessLocations;
+
     @Column(name = "business_phone", length = 50)
     private String businessPhone;
 

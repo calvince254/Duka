@@ -46,6 +46,27 @@ public class PlatformSettingsService {
         return saved;
     }
 
+    /** Wording shown to a deactivated shop everywhere access is refused. */
+    @Transactional
+    public String deactivationMessage() {
+        PlatformSetting settings = getSettings();
+        String base = "This account has been deactivated.";
+        String email = trimToNull(settings.getSupportEmail());
+        String phone = trimToNull(settings.getSupportPhone());
+        if (email == null && phone == null) {
+            return base + " Contact support to reactivate it.";
+        }
+        String reach;
+        if (email != null && phone != null) {
+            reach = "Contact support at " + email + " or " + phone + " to reactivate it.";
+        } else if (email != null) {
+            reach = "Contact support at " + email + " to reactivate it.";
+        } else {
+            reach = "Contact support on " + phone + " to reactivate it.";
+        }
+        return base + " " + reach;
+    }
+
     private String trimToNull(String value) {
         if (value == null || value.isBlank()) {
             return null;

@@ -2,9 +2,12 @@ package duka.calpectechnologies.co.ke.service;
 
 import duka.calpectechnologies.co.ke.dto.ProfileResponse;
 import duka.calpectechnologies.co.ke.dto.UpdateProfileRequest;
+import duka.calpectechnologies.co.ke.entity.Tenant;
 import duka.calpectechnologies.co.ke.entity.User;
 import duka.calpectechnologies.co.ke.exception.BadRequestException;
 import duka.calpectechnologies.co.ke.exception.ResourceNotFoundException;
+import duka.calpectechnologies.co.ke.repository.TenantRepository;
+import duka.calpectechnologies.co.ke.repository.TenantSettingsRepository;
 import duka.calpectechnologies.co.ke.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
@@ -27,6 +30,9 @@ public class ProfileService {
     private final UserRepository userRepository;
     private final AvatarStorageService avatarStorageService;
     private final AuditLogService auditLogService;
+    private final TenantRepository tenantRepository;
+    private final TenantSettingsRepository tenantSettingsRepository;
+    private final StoreTokenService storeTokenService;
 
     @Transactional(readOnly = true)
     public ProfileResponse getProfile(Long userId, Long tenantId) {
@@ -81,6 +87,11 @@ public class ProfileService {
     }
 
     private ProfileResponse toResponse(User user) {
+        Tenant tenant = tenantRepository.findById(user.getTenantId()).orElse(null);
+        String businessName = tenantSettingsRepository.findByTenantId(user.getTenantId())
+                .map(settings -> settings.getBusinessName())
+                .filter(name -> name != null && !name.isBlank())
+                .orElseGet(() -> tenant == null ? null : tenant.getName());
         return ProfileResponse.builder()
                 .id(user.getId())
                 .tenantId(user.getTenantId())
@@ -89,7 +100,15 @@ public class ProfileService {
                 .phone(user.getPhone())
                 .avatarUrl(avatarStorageService.publicUrl(
                         user.getTenantId(), user.getId(), user.getAvatarPath()))
+                .businessName(businessName)
+                .storeSlug(tenant == null ? null : storeCode(tenant))
                 .build();
+    }
+
+    private String storeCode(Tenant tenant) {
+        return tenant.getStoreCode() != null && !tenant.getStoreCode().isBlank()
+                ? tenant.getStoreCode()
+                : storeTokenService.create(tenant.getId());
     }
 
     private String normalizePhone(String raw) {

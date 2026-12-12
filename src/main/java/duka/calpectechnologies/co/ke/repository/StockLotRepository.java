@@ -17,6 +17,18 @@ public interface StockLotRepository extends JpaRepository<StockLot, Long> {
            "where l.tenantId = :tenantId and l.productId = :productId and l.quantityRemaining > 0")
     long sumRemaining(@Param("tenantId") Long tenantId, @Param("productId") Long productId);
 
+    @Query("select coalesce(sum(l.quantityRemaining), 0) from StockLot l " +
+           "where l.tenantId = :tenantId and l.productId = :productId " +
+           "and l.sellingPrice = :sellingPrice and l.quantityRemaining > 0")
+    long sumRemainingAtPrice(@Param("tenantId") Long tenantId, @Param("productId") Long productId,
+                             @Param("sellingPrice") BigDecimal sellingPrice);
+
+    @Query("select count(l) from StockLot l " +
+           "where l.tenantId = :tenantId and l.productId = :productId " +
+           "and l.sellingPrice = :sellingPrice")
+    long countAtPrice(@Param("tenantId") Long tenantId, @Param("productId") Long productId,
+                      @Param("sellingPrice") BigDecimal sellingPrice);
+
     List<StockLot> findByTenantIdAndProductIdAndQuantityRemainingGreaterThanOrderByCreatedAtAscIdAsc(
             Long tenantId, Long productId, Integer remaining);
 

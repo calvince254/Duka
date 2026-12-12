@@ -83,6 +83,11 @@ public class Product {
     @Builder.Default
     private Boolean active = true;
 
+    // Opt-in flag: only products marked online are shown on the tenant's public store.
+    @Column(name = "is_online")
+    @Builder.Default
+    private Boolean online = false;
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 

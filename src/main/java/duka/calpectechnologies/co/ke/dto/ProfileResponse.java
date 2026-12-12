@@ -17,4 +17,7 @@ public class ProfileResponse {
     private String email;
     private String phone;
     private String avatarUrl;
+    private String businessName;
+    // Public store handle used in /store/{storeSlug}.
+    private String storeSlug;
 }

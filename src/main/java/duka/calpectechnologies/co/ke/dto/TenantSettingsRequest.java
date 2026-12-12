@@ -31,6 +31,8 @@ public class TenantSettingsRequest {
     @Size(max = 500, message = "Business address must be at most 500 characters")
     private String businessAddress;
     
+    private java.util.List<duka.calpectechnologies.co.ke.dto.ShopLocation> businessLocations;
+    
     @Size(max = 100, message = "Tax ID must be at most 100 characters")
     private String taxId;
     
@@ -115,6 +117,14 @@ public class TenantSettingsRequest {
     
     public void setBusinessAddress(String businessAddress) {
         this.businessAddress = businessAddress;
+    }
+    
+    public java.util.List<duka.calpectechnologies.co.ke.dto.ShopLocation> getBusinessLocations() {
+        return businessLocations;
+    }
+    
+    public void setBusinessLocations(java.util.List<duka.calpectechnologies.co.ke.dto.ShopLocation> businessLocations) {
+        this.businessLocations = businessLocations;
     }
     
     public String getTaxId() {

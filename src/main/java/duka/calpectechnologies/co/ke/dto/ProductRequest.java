@@ -53,4 +53,6 @@ public class ProductRequest {
     private String unit;
 
     private Boolean active;
+
+    private Boolean online;
 }

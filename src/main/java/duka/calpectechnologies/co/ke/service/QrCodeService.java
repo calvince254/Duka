@@ -27,6 +27,7 @@ import javax.imageio.stream.ImageOutputStream;
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -39,10 +40,16 @@ public class QrCodeService {
     private static final int QR_CODE_SIZE = 100; // 100 pixels for ~10-15mm at 300 DPI
     private static final int QR_EXPORT_SIZE = 600; // high resolution for downloadable exports
     private static final float POINTS_PER_MM = 72f / 25.4f;
-    private static final float CELL_PADDING = 1.5f * POINTS_PER_MM;
-    private static final float QR_SIZE_MM = 10f; // QR code size inside a landscape label
-    private static final float LABEL_CELL_WIDTH_MM = 38f; // landscape label: 2x old width
-    private static final float LABEL_CELL_HEIGHT_MM = 12f; // landscape label: half old height
+    private static final float LABEL_CELL_WIDTH_MM = 38f;
+    private static final float LABEL_CELL_HEIGHT_MM = 17.3f;
+    private static final float LABEL_QR_MM = 12f;
+
+    private static final Color INK = new Color(0x11, 0x11, 0x11);
+    private static final Color CARD_BORDER = new Color(0xCC, 0xCC, 0xCC);
+    private static final Color PILL_GRAY = new Color(0xF0, 0xF0, 0xF0);
+    private static final Color PILL_SAGE = new Color(0xE5, 0xED, 0xDD);
+    private static final Color MUTED = new Color(0x44, 0x44, 0x44);
+    private static final Color CUT_LINE = new Color(0xC4, 0xC4, 0xC4);
 
     /**
      * Generate a single QR code image
@@ -124,59 +131,46 @@ public class QrCodeService {
     }
 
     /**
-     * Generate a PDF sheet with QR codes for multiple products
+     * Generate a PDF sheet of tear-off labels. Each label is a bordered card with a
+     * black stub, the QR code, the product name, variant pills and the platform brand.
      */
-    public byte[] generatePrintSheet(List<ProductLabel> labels, boolean includeLabel) throws IOException, WriterException {
+    public byte[] generatePrintSheet(List<ProductLabel> labels, boolean includeLabel, String brand)
+            throws IOException, WriterException {
         try (PDDocument document = new PDDocument()) {
             // A4 page size
             float pageWidth = PDRectangle.A4.getWidth();
             float pageHeight = PDRectangle.A4.getHeight();
-            
-            // Landscape label cells: QR on the left, text on the right
-            float qrSizePoints = QR_SIZE_MM * POINTS_PER_MM;
+
+            float qrSize = LABEL_QR_MM * POINTS_PER_MM;
             float cellWidth = LABEL_CELL_WIDTH_MM * POINTS_PER_MM;
             float cellHeight = LABEL_CELL_HEIGHT_MM * POINTS_PER_MM;
-            
+
             // Calculate grid
             float margin = 10 * POINTS_PER_MM; // 10mm margin
             float usableWidth = pageWidth - (margin * 2);
             float usableHeight = pageHeight - (margin * 2);
-            
-            int columnsPerPage = (int) (usableWidth / cellWidth);
-            int rowsPerPage = (int) (usableHeight / cellHeight);
+
+            int columnsPerPage = Math.max(1, (int) (usableWidth / cellWidth));
+            int rowsPerPage = Math.max(1, (int) (usableHeight / cellHeight));
             int labelsPerPage = columnsPerPage * rowsPerPage;
-            
+
             // Generate pages
             int totalLabels = labels.size();
             int pageCount = (int) Math.ceil((double) totalLabels / labelsPerPage);
-            
+
             for (int page = 0; page < pageCount; page++) {
                 PDPage pdPage = new PDPage(PDRectangle.A4);
                 document.addPage(pdPage);
-                
+
                 try (PDPageContentStream contentStream = new PDPageContentStream(document, pdPage)) {
                     int startIndex = page * labelsPerPage;
                     int endIndex = Math.min(startIndex + labelsPerPage, totalLabels);
                     int usedRows = (int) Math.ceil((double) (endIndex - startIndex) / columnsPerPage);
 
-                    // Tear-off grid: continuous lines between label cells
                     float blockTop = pageHeight - margin;
-                    float blockBottom = blockTop - (usedRows * cellHeight);
                     float blockRight = margin + (columnsPerPage * cellWidth);
 
-                    contentStream.setStrokingColor(Color.GRAY);
-                    contentStream.setLineWidth(0.6f);
-                    for (int colLine = 0; colLine <= columnsPerPage; colLine++) {
-                        float lineX = margin + (colLine * cellWidth);
-                        contentStream.moveTo(lineX, blockBottom);
-                        contentStream.lineTo(lineX, blockTop);
-                    }
-                    for (int rowLine = 0; rowLine <= usedRows; rowLine++) {
-                        float lineY = blockTop - (rowLine * cellHeight);
-                        contentStream.moveTo(margin, lineY);
-                        contentStream.lineTo(blockRight, lineY);
-                    }
-                    contentStream.stroke();
+                    drawCutLines(contentStream, margin, blockRight, blockTop, cellHeight, usedRows);
 
                     for (int i = startIndex; i < endIndex; i++) {
                         ProductLabel label = labels.get(i);
@@ -185,56 +179,184 @@ public class QrCodeService {
                         int row = positionOnPage / columnsPerPage;
 
                         float cellX = margin + (col * cellWidth);
-                        float cellY = pageHeight - margin - ((row + 1) * cellHeight);
-                        float qrX = includeLabel
-                                ? cellX + CELL_PADDING
-                                : cellX + ((cellWidth - qrSizePoints) / 2);
-                        float qrY = cellY + ((cellHeight - qrSizePoints) / 2);
+                        float cellY = blockTop - ((row + 1) * cellHeight);
 
-                        // Generate and draw QR code (8x supersampling keeps module edges crisp when printed)
-                        BufferedImage qrImage = generateQrCodeImage(label.qrCodeValue(), (int) (qrSizePoints * 8));
-                        ByteArrayOutputStream baos = new ByteArrayOutputStream();
-                        ImageIO.write(qrImage, "PNG", baos);
-                        PDImageXObject pdImage = PDImageXObject.createFromByteArray(document, baos.toByteArray(), "qr");
-
-                        contentStream.drawImage(pdImage, qrX, qrY, qrSizePoints, qrSizePoints);
-
-                        // Draw name and code to the right of the QR
                         if (includeLabel) {
-                            float textX = qrX + qrSizePoints + CELL_PADDING;
-                            float nameBaseline = cellY + cellHeight - CELL_PADDING - 6;
-                            float codeBaseline = cellY + CELL_PADDING + 1.5f;
-
-                            contentStream.beginText();
-                            contentStream.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 6);
-                            contentStream.newLineAtOffset(textX, nameBaseline);
-                            contentStream.showText(truncate(label.name(), 22));
-                            contentStream.endText();
-
-                            contentStream.beginText();
-                            contentStream.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), 5);
-                            contentStream.newLineAtOffset(textX, codeBaseline);
-                            contentStream.showText(truncate(label.category(), 28));
-                            contentStream.endText();
+                            drawLabel(document, contentStream, label, brand,
+                                    cellX, cellY, cellWidth, cellHeight, qrSize);
+                        } else {
+                            float qrX = cellX + ((cellWidth - qrSize) / 2);
+                            float qrY = cellY + ((cellHeight - qrSize) / 2);
+                            drawQr(document, contentStream, label.qrCodeValue(), qrX, qrY, qrSize);
                         }
                     }
                 }
             }
-            
+
             ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
             document.save(outputStream);
-            
+
             log.info("Generated QR print sheet with {} labels across {} pages", totalLabels, pageCount);
             return outputStream.toByteArray();
         }
     }
 
-    private String truncate(String value, int maxLength) {
-        if (value == null) {
-            return "";
+    private void drawCutLines(PDPageContentStream contentStream, float left, float right,
+                              float blockTop, float cellHeight, int usedRows) throws IOException {
+        contentStream.setStrokingColor(CUT_LINE);
+        contentStream.setLineWidth(0.4f);
+        contentStream.setLineDashPattern(new float[]{2.4f, 2.4f}, 0f);
+        for (int rowLine = 1; rowLine < usedRows; rowLine++) {
+            float y = blockTop - (rowLine * cellHeight);
+            contentStream.moveTo(left, y);
+            contentStream.lineTo(right, y);
         }
-        return value.length() > maxLength ? value.substring(0, maxLength - 3) + "..." : value;
+        contentStream.stroke();
+        contentStream.setLineDashPattern(new float[]{}, 0f);
     }
 
-    public record ProductLabel(String qrCodeValue, String name, String category) {}
+    private void drawLabel(PDDocument document, PDPageContentStream cs, ProductLabel label, String brand,
+                           float cellX, float cellY, float cellWidth, float cellHeight, float qrSize)
+            throws IOException, WriterException {
+        float inset = 0.5f * POINTS_PER_MM;
+        float cardX = cellX + inset;
+        float cardY = cellY + inset;
+        float cardW = cellWidth - (inset * 2);
+        float cardH = cellHeight - (inset * 2);
+        float pad = 0.9f * POINTS_PER_MM;
+
+        cs.setNonStrokingColor(Color.WHITE);
+        roundedRect(cs, cardX, cardY, cardW, cardH, 3f);
+        cs.fill();
+        cs.setStrokingColor(CARD_BORDER);
+        cs.setLineWidth(0.5f);
+        roundedRect(cs, cardX, cardY, cardW, cardH, 3f);
+        cs.stroke();
+
+        float barW = 2.0f * POINTS_PER_MM;
+        float barH = cardH - (pad * 2);
+        cs.setNonStrokingColor(Color.BLACK);
+        roundedRect(cs, cardX + pad, cardY + pad, barW, barH, barW / 2f);
+        cs.fill();
+
+        float qrGap = 1.0f * POINTS_PER_MM;
+        float qrX = cardX + pad + barW + qrGap;
+        float qrY = cardY + ((cardH - qrSize) / 2f);
+        drawQr(document, cs, label.qrCodeValue(), qrX, qrY, qrSize);
+
+        float textX = qrX + qrSize + qrGap;
+        float textW = cardX + cardW - pad - textX;
+
+        PDType1Font nameFont = new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD);
+        String name = label.name() == null ? "" : label.name().trim();
+        float nameSize = 8.5f;
+        while (nameSize > 6.5f && measure(nameFont, name, nameSize) > textW) {
+            nameSize -= 0.4f;
+        }
+        float nameBaseline = cardY + cardH - (1.5f * POINTS_PER_MM) - nameSize;
+        drawText(cs, nameFont, nameSize, textX, nameBaseline, fitText(nameFont, name, nameSize, textW), INK);
+
+        PDType1Font pillFont = new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD);
+        float pillSize = 3.9f;
+        float pillH = 6.4f;
+        float pillGap = 1.4f;
+        float cursor = nameBaseline - 2.2f;
+        String[] pills = splitDetail(label.detail());
+        for (int index = 0; index < pills.length; index++) {
+            String pillText = fitText(pillFont, pills[index], pillSize, textW - 9f);
+            float pillW = measure(pillFont, pillText, pillSize) + 9f;
+            float pillY = cursor - pillH;
+            cs.setNonStrokingColor(pillBackground(index));
+            roundedRect(cs, textX, pillY, pillW, pillH, pillH / 2f);
+            cs.fill();
+            drawText(cs, pillFont, pillSize, textX + 4.5f,
+                    pillY + ((pillH - pillSize) / 2f) + 0.6f, pillText, pillForeground(index));
+            cursor = pillY - pillGap;
+        }
+
+        PDType1Font footerFont = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+        drawText(cs, footerFont, 3.8f, textX, cardY + (1.35f * POINTS_PER_MM), "\u2022  " + brand, MUTED);
+    }
+
+    private void drawQr(PDDocument document, PDPageContentStream cs, String value,
+                        float x, float y, float size) throws IOException, WriterException {
+        // 8x supersampling keeps module edges crisp when printed
+        BufferedImage qrImage = generateQrCodeImage(value, (int) (size * 8));
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        ImageIO.write(qrImage, "PNG", baos);
+        PDImageXObject pdImage = PDImageXObject.createFromByteArray(document, baos.toByteArray(), "qr");
+        cs.drawImage(pdImage, x, y, size, size);
+    }
+
+    private void roundedRect(PDPageContentStream cs, float x, float y, float w, float h, float radius)
+            throws IOException {
+        float r = Math.min(radius, Math.min(w, h) / 2f);
+        float c = r * 0.5523f;
+        cs.moveTo(x + r, y);
+        cs.lineTo(x + w - r, y);
+        cs.curveTo(x + w - r + c, y, x + w, y + r - c, x + w, y + r);
+        cs.lineTo(x + w, y + h - r);
+        cs.curveTo(x + w, y + h - r + c, x + w - r + c, y + h, x + w - r, y + h);
+        cs.lineTo(x + r, y + h);
+        cs.curveTo(x + r - c, y + h, x, y + h - r + c, x, y + h - r);
+        cs.lineTo(x, y + r);
+        cs.curveTo(x, y + r - c, x + r - c, y, x + r, y);
+        cs.closePath();
+    }
+
+    private void drawText(PDPageContentStream cs, PDType1Font font, float size,
+                          float x, float baseline, String value, Color color) throws IOException {
+        if (value.isEmpty()) {
+            return;
+        }
+        cs.beginText();
+        cs.setFont(font, size);
+        cs.setNonStrokingColor(color);
+        cs.newLineAtOffset(x, baseline);
+        cs.showText(value);
+        cs.endText();
+    }
+
+    private float measure(PDType1Font font, String text, float size) throws IOException {
+        return font.getStringWidth(text) / 1000f * size;
+    }
+
+    private String fitText(PDType1Font font, String text, float size, float maxWidth) throws IOException {
+        if (measure(font, text, size) <= maxWidth) {
+            return text;
+        }
+        String value = text;
+        while (value.length() > 1 && measure(font, value + "...", size) > maxWidth) {
+            value = value.substring(0, value.length() - 1);
+        }
+        return value + "...";
+    }
+
+    private String[] splitDetail(String detail) {
+        if (detail == null || detail.isBlank()) {
+            return new String[0];
+        }
+        List<String> parts = new ArrayList<>();
+        for (String part : detail.split("/")) {
+            String value = part.trim();
+            if (!value.isEmpty()) {
+                parts.add(value);
+            }
+        }
+        // Labels are too small for more than three pills; extras are dropped.
+        return parts.subList(0, Math.min(3, parts.size())).toArray(new String[0]);
+    }
+
+    private Color pillBackground(int index) {
+        if (index == 0) {
+            return INK;
+        }
+        return index % 2 == 1 ? PILL_GRAY : PILL_SAGE;
+    }
+
+    private Color pillForeground(int index) {
+        return index == 0 ? Color.WHITE : INK;
+    }
+
+    public record ProductLabel(String qrCodeValue, String name, String detail) {}
 }

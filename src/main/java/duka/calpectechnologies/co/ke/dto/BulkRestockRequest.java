@@ -62,5 +62,13 @@ public class BulkRestockRequest {
         private BigDecimal costPrice;
 
         private Boolean applyToAllStock;
+
+        private Boolean allowWholesale;
+
+        @Min(value = 2, message = "Wholesale minimum quantity must be at least 2")
+        private Integer wholesaleMinQty;
+
+        @DecimalMin(value = "0.01", message = "Wholesale price must be greater than 0")
+        private BigDecimal wholesalePrice;
     }
 }

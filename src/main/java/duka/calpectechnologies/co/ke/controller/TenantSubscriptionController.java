@@ -43,4 +43,12 @@ public class TenantSubscriptionController {
         return ResponseEntity.ok(tenantSubscriptionService.createRequest(
                 TenantContext.getCurrentTenant(), userId, request));
     }
+
+    @PostMapping("/settle")
+    @PreAuthorize("hasPermission(null, 'settings:edit')")
+    public ResponseEntity<PaymentRequestResponse> settleAccrued(Authentication authentication) {
+        Long userId = (Long) authentication.getPrincipal();
+        return ResponseEntity.ok(tenantSubscriptionService.settleAccrued(
+                TenantContext.getCurrentTenant(), userId));
+    }
 }

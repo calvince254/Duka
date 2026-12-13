@@ -37,4 +37,6 @@ public class TenantSubscriptionResponse {
     private String notice;
     private List<SubscriptionPackageResponse> packages;
     private PaymentRequestResponse pendingRequest;
+    private BigDecimal paygAccrued;
+    private BigDecimal paygOwed;
 }

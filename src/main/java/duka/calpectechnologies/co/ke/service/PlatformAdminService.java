@@ -28,6 +28,7 @@ public class PlatformAdminService {
     private final RoleRepository roleRepository;
     private final UserRoleRepository userRoleRepository;
     private final AuditLogService auditLogService;
+    private final TenantSubscriptionService tenantSubscriptionService;
     
     public PlatformAdminService(TenantRepository tenantRepository,
                                  SubscriptionRepository subscriptionRepository,
@@ -37,7 +38,8 @@ public class PlatformAdminService {
                                  TenantSettingsRepository tenantSettingsRepository,
                                  RoleRepository roleRepository,
                                  UserRoleRepository userRoleRepository,
-                                 AuditLogService auditLogService) {
+                                 AuditLogService auditLogService,
+                                 TenantSubscriptionService tenantSubscriptionService) {
         this.tenantRepository = tenantRepository;
         this.subscriptionRepository = subscriptionRepository;
         this.userRepository = userRepository;
@@ -47,6 +49,7 @@ public class PlatformAdminService {
         this.roleRepository = roleRepository;
         this.userRoleRepository = userRoleRepository;
         this.auditLogService = auditLogService;
+        this.tenantSubscriptionService = tenantSubscriptionService;
     }
     
     public Page<TenantResponse> getAllTenants(Pageable pageable) {
@@ -208,6 +211,10 @@ public class PlatformAdminService {
         response.setApiAccessEnabled(subscription.isApiAccessEnabled());
         response.setCreatedAt(subscription.getCreatedAt());
         response.setUpdatedAt(subscription.getUpdatedAt());
+        response.setPaygAccrued(tenantSubscriptionService.paygAccrued(
+                response.getTenantId(), subscription));
+        response.setPaygOwed(tenantSubscriptionService.paygOwed(
+                response.getTenantId(), subscription));
         return response;
     }
 }

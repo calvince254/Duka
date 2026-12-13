@@ -37,6 +37,7 @@ public class SyncRequest {
     public static class OfflineSaleRequest {
         
         private String offlineId;
+        private String referenceNumber;
         private LocalDateTime saleTime;
         private String paymentMethod;
         private String customerName;
@@ -51,6 +52,14 @@ public class SyncRequest {
             this.offlineId = offlineId;
         }
         
+        public String getReferenceNumber() {
+            return referenceNumber;
+        }
+
+        public void setReferenceNumber(String referenceNumber) {
+            this.referenceNumber = referenceNumber;
+        }
+
         public LocalDateTime getSaleTime() {
             return saleTime;
         }

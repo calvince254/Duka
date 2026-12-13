@@ -16,6 +16,7 @@ import duka.calpectechnologies.co.ke.entity.User;
 import duka.calpectechnologies.co.ke.exception.BadRequestException;
 import duka.calpectechnologies.co.ke.exception.ResourceNotFoundException;
 import duka.calpectechnologies.co.ke.repository.PlatformAdminRepository;
+import duka.calpectechnologies.co.ke.repository.SaleRepository;
 import duka.calpectechnologies.co.ke.repository.SubscriptionPackageRepository;
 import duka.calpectechnologies.co.ke.repository.SubscriptionPaymentRequestRepository;
 import duka.calpectechnologies.co.ke.repository.SubscriptionRepository;
@@ -30,6 +31,7 @@ import java.math.RoundingMode;
 import java.text.NumberFormat;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
 import java.time.format.DateTimeFormatter;
 import java.time.temporal.ChronoUnit;
 import java.util.HashMap;
@@ -50,6 +52,7 @@ public class TenantSubscriptionService {
     private final TenantRepository tenantRepository;
     private final UserRepository userRepository;
     private final PlatformAdminRepository platformAdminRepository;
+    private final SaleRepository saleRepository;
     private final AuditLogService auditLogService;
 
     public TenantSubscriptionResponse getOverview(Long tenantId) {
@@ -71,6 +74,9 @@ public class TenantSubscriptionService {
 
         PaymentRequestResponse pending = latestPending(tenantId);
         Notice notice = noticeFor(subscription, currentPackage, pending, locked, inGrace);
+        BigDecimal paygAccrued = paygAccrued(tenantId, subscription);
+        BigDecimal paygOwed = paygAccrued.add(pendingCommissionBills(tenantId, subscription))
+                .setScale(2, RoundingMode.HALF_UP);
 
         return TenantSubscriptionResponse.builder()
                 .tenantId(tenant.getId())
@@ -95,6 +101,8 @@ public class TenantSubscriptionService {
                 .notice(notice != null ? notice.message() : null)
                 .packages(packages)
                 .pendingRequest(pending)
+                .paygAccrued(paygAccrued)
+                .paygOwed(paygOwed)
                 .build();
     }
 
@@ -141,11 +149,27 @@ public class TenantSubscriptionService {
             throw new BadRequestException(
                     "You already have a pending payment request. Wait for the platform to confirm it.");
         }
+        Subscription current = subscriptionRepository.findByTenantId(tenantId).orElse(null);
+        BigDecimal outstanding = paygOwed(tenantId, current);
+        if (current != null && current.getBillingType() == BillingType.COMMISSION
+                && outstanding.signum() > 0) {
+            boolean billOpen = paymentRequestRepository.existsByTenantIdAndKindAndStatus(
+                    tenantId, SubscriptionPaymentRequest.RequestKind.COMMISSION_BILL,
+                    SubscriptionPaymentRequest.RequestStatus.PENDING);
+            throw new BadRequestException(billOpen
+                    ? "You have a pay-as-you-use bill of " + kes(outstanding)
+                        + " awaiting platform confirmation. It must be cleared before you can change packages."
+                    : "You have " + kes(outstanding)
+                        + " of pay-as-you-use charges accrued so far this cycle. Settle it before you can change packages.");
+        }
         Tenant tenant = tenantRepository.findById(tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Tenant not found: " + tenantId));
         String requesterName = userRepository.findByIdAndTenantId(userId, tenantId)
                 .map(User::getName)
                 .orElse("Owner");
+        if (pkg.getBillingType() == BillingType.COMMISSION) {
+            return activateCommissionNow(tenant, pkg, userId, requesterName, request.getNote());
+        }
         BigDecimal amount = pkg.getBillingType() == BillingType.FIXED && pkg.getPrice() != null
                 ? pkg.getPrice()
                 : BigDecimal.ZERO;
@@ -164,6 +188,156 @@ public class TenantSubscriptionService {
                         .requestedByName(requesterName)
                         .build());
         return toPaymentResponse(saved);
+    }
+
+    /**
+     * Pay-as-you-use needs no payment or platform approval: the tenant switches
+     * on its own and is billed monthly. The switch is recorded as an already
+     * approved request so the platform keeps a history of every change.
+     */
+    private PaymentRequestResponse activateCommissionNow(Tenant tenant, SubscriptionPackage pkg,
+                                                         Long userId, String requesterName,
+                                                         String note) {
+        Subscription subscription = subscriptionRepository.findByTenantId(tenant.getId())
+                .orElseGet(() -> Subscription.builder().tenant(tenant).build());
+        Map<String, Object> before = new HashMap<>();
+        before.put("tenantId", tenant.getId());
+        before.put("packageId", subscription.getPackageId());
+        before.put("billingType", subscription.getBillingType() != null
+                ? subscription.getBillingType().name() : null);
+        applyPackage(subscription, pkg);
+        Subscription savedSubscription = subscriptionRepository.save(subscription);
+        Map<String, Object> after = new HashMap<>();
+        after.put("tenantId", tenant.getId());
+        after.put("packageId", savedSubscription.getPackageId());
+        after.put("packageName", pkg.getName());
+        after.put("billingType", savedSubscription.getBillingType() != null
+                ? savedSubscription.getBillingType().name() : null);
+        after.put("startDate", savedSubscription.getStartDate());
+        after.put("endDate", savedSubscription.getEndDate());
+
+        SubscriptionPaymentRequest saved = paymentRequestRepository.save(
+                SubscriptionPaymentRequest.builder()
+                        .tenantId(tenant.getId())
+                        .tenantName(tenant.getName())
+                        .packageId(pkg.getId())
+                        .packageName(pkg.getName())
+                        .amount(BigDecimal.ZERO)
+                        .status(SubscriptionPaymentRequest.RequestStatus.APPROVED)
+                        .kind(SubscriptionPaymentRequest.RequestKind.PACKAGE)
+                        .note(note)
+                        .requestedByUserId(userId)
+                        .requestedByName(requesterName)
+                        .resolvedByName("Switched automatically (no payment required)")
+                        .resolvedAt(LocalDateTime.now())
+                        .build());
+        auditLogService.recordTenantAction("subscription", tenant.getId(), "SWITCH",
+                "Switched to " + pkg.getName() + " (pay as you use)", before, after);
+        return toPaymentResponse(saved);
+    }
+
+    /**
+     * Tenant asks to pay the commission accrued so far, so the cycle restarts
+     * and the pay-as-you-use balance is cleared once the platform confirms.
+     */
+    @Transactional
+    public PaymentRequestResponse settleAccrued(Long tenantId, Long userId) {
+        Subscription subscription = subscriptionRepository.findByTenantId(tenantId)
+                .orElseThrow(() -> new BadRequestException(
+                        "You are not on the pay-as-you-use package."));
+        if (subscription.getBillingType() != BillingType.COMMISSION) {
+            throw new BadRequestException("You are not on the pay-as-you-use package.");
+        }
+        if (paymentRequestRepository.existsByTenantIdAndStatus(
+                tenantId, SubscriptionPaymentRequest.RequestStatus.PENDING)) {
+            throw new BadRequestException(
+                    "You already have a payment awaiting platform confirmation.");
+        }
+        BigDecimal accrued = paygAccrued(tenantId, subscription);
+        if (accrued.signum() <= 0) {
+            throw new BadRequestException("There is nothing to settle right now.");
+        }
+        SubscriptionPackage pkg = packageOf(subscription);
+        if (pkg == null) {
+            throw new BadRequestException("Your package is no longer available.");
+        }
+        Tenant tenant = tenantRepository.findById(tenantId)
+                .orElseThrow(() -> new ResourceNotFoundException("Tenant not found: " + tenantId));
+        String requesterName = userRepository.findByIdAndTenantId(userId, tenantId)
+                .map(User::getName)
+                .orElse("Owner");
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime settledThrough = subscription.getEndDate() != null
+                && subscription.getEndDate().isBefore(now)
+                ? subscription.getEndDate() : now;
+        SubscriptionPaymentRequest saved = paymentRequestRepository.save(
+                SubscriptionPaymentRequest.builder()
+                        .tenantId(tenantId)
+                        .tenantName(tenant.getName())
+                        .packageId(pkg.getId())
+                        .packageName(pkg.getName())
+                        .amount(accrued)
+                        .status(SubscriptionPaymentRequest.RequestStatus.PENDING)
+                        .kind(SubscriptionPaymentRequest.RequestKind.COMMISSION_BILL)
+                        .billingPeriod(YearMonth.from(subscription.getStartDate()).toString())
+                        .periodStart(subscription.getStartDate().toLocalDate())
+                        .periodEnd(settledThrough.toLocalDate())
+                        .note("Early settlement of pay-as-you-use charges")
+                        .requestedByUserId(userId)
+                        .requestedByName(requesterName)
+                        .build());
+        Map<String, Object> after = new HashMap<>();
+        after.put("tenantId", tenantId);
+        after.put("status", "PENDING");
+        after.put("amount", accrued);
+        after.put("periodStart", saved.getPeriodStart());
+        after.put("periodEnd", saved.getPeriodEnd());
+        auditLogService.recordTenantAction("subscription", tenantId, "SETTLE",
+                "Settlement requested for " + kes(accrued), Map.of(), after);
+        return toPaymentResponse(saved);
+    }
+
+    /** Commission accrued in the current, still unbilled cycle. */
+    public BigDecimal paygAccrued(Long tenantId, Subscription subscription) {
+        BigDecimal zero = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        if (subscription == null || subscription.getBillingType() != BillingType.COMMISSION
+                || subscription.getStartDate() == null) {
+            return zero;
+        }
+        // An open bill already covers every sale up to the end of the cycle.
+        if (paymentRequestRepository.existsByTenantIdAndKindAndStatus(
+                tenantId, SubscriptionPaymentRequest.RequestKind.COMMISSION_BILL,
+                SubscriptionPaymentRequest.RequestStatus.PENDING)) {
+            return zero;
+        }
+        // The billed month never reaches into the following cycle, so sales
+        // made during grace are not counted twice.
+        LocalDateTime now = LocalDateTime.now();
+        LocalDateTime until = subscription.getEndDate() != null
+                && !subscription.getEndDate().isAfter(now)
+                ? subscription.getEndDate() : now.plusSeconds(1);
+        BigDecimal amount = saleRepository.sumPlatformCommission(
+                tenantId, subscription.getStartDate(), until);
+        BigDecimal gross = amount != null ? amount.setScale(2, RoundingMode.HALF_UP) : zero;
+        BigDecimal credit = subscription.getCommissionCredit() != null
+                ? subscription.getCommissionCredit() : zero;
+        return gross.subtract(credit).max(zero).setScale(2, RoundingMode.HALF_UP);
+    }
+
+    /** Everything the tenant owes right now: open bills plus live accrual. */
+    public BigDecimal paygOwed(Long tenantId, Subscription subscription) {
+        return paygAccrued(tenantId, subscription)
+                .add(pendingCommissionBills(tenantId, subscription))
+                .setScale(2, RoundingMode.HALF_UP);
+    }
+
+    private BigDecimal pendingCommissionBills(Long tenantId, Subscription subscription) {
+        BigDecimal zero = BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+        if (subscription == null || subscription.getBillingType() != BillingType.COMMISSION) {
+            return zero;
+        }
+        BigDecimal amount = paymentRequestRepository.sumPendingCommissionBills(tenantId);
+        return amount != null ? amount.setScale(2, RoundingMode.HALF_UP) : zero;
     }
 
     public List<PaymentRequestResponse> listRequests(
@@ -269,6 +443,39 @@ public class TenantSubscriptionService {
         Map<String, Object> before = new HashMap<>();
         before.put("packageId", subscription.getPackageId());
         before.put("endDate", subscription.getEndDate());
+
+        // A platform override must not erase unpaid pay-as-you-use money:
+        // turn the live accrual into a final pending bill before switching.
+        boolean switching = subscription.getPackageId() == null
+                || !subscription.getPackageId().equals(pkg.getId());
+        if (switching && subscription.getBillingType() == BillingType.COMMISSION
+                && subscription.getStartDate() != null) {
+            BigDecimal accrued = paygAccrued(tenantId, subscription);
+            boolean billOpen = paymentRequestRepository.existsByTenantIdAndKindAndStatus(
+                    tenantId, SubscriptionPaymentRequest.RequestKind.COMMISSION_BILL,
+                    SubscriptionPaymentRequest.RequestStatus.PENDING);
+            if (accrued.signum() > 0 && !billOpen) {
+                LocalDateTime now = LocalDateTime.now();
+                LocalDateTime until = subscription.getEndDate() != null
+                        && subscription.getEndDate().isBefore(now)
+                        ? subscription.getEndDate() : now;
+                paymentRequestRepository.save(SubscriptionPaymentRequest.builder()
+                        .tenantId(tenantId)
+                        .tenantName(tenant.getName())
+                        .packageId(subscription.getPackageId())
+                        .packageName(packageOf(subscription) != null
+                                ? packageOf(subscription).getName() : null)
+                        .amount(accrued)
+                        .status(SubscriptionPaymentRequest.RequestStatus.PENDING)
+                        .kind(SubscriptionPaymentRequest.RequestKind.COMMISSION_BILL)
+                        .billingPeriod(YearMonth.from(subscription.getStartDate()).toString())
+                        .periodStart(subscription.getStartDate().toLocalDate())
+                        .periodEnd(until.toLocalDate())
+                        .note("Final pay-as-you-use balance before switching to " + pkg.getName())
+                        .requestedByName("System (package change)")
+                        .build());
+            }
+        }
         applyPackage(subscription, pkg);
         if (request.getEndDate() != null) {
             subscription.setEndDate(request.getEndDate().atTime(23, 59, 59));
@@ -354,11 +561,23 @@ public class TenantSubscriptionService {
             LocalDateTime deadline = graceEndsAt(subscription, graceDays);
             long days = deadline != null
                     ? Math.max(1, ChronoUnit.DAYS.between(LocalDateTime.now(), deadline)) : 0;
+            String deadlineText = deadline != null
+                    ? " Pay by " + dateLabel(deadline) + " (" + days + " day" + (days == 1 ? "" : "s")
+                            + " of grace) to keep the account active." : "";
+            if (pending != null
+                    && pending.getKind() == SubscriptionPaymentRequest.RequestKind.COMMISSION_BILL) {
+                return new Notice("warning",
+                        "Your monthly pay-as-you-use bill for "
+                                + rangeLabel(pending.getPeriodStart(), pending.getPeriodEnd())
+                                + " is " + kes(pending.getAmount()) + "." + deadlineText
+                                + " The next month starts once it is cleared.");
+            }
             return new Notice("warning",
-                    "Your license ended on " + dateLabel(subscription.getEndDate())
-                            + ". You have " + days + " day" + (days == 1 ? "" : "s")
-                            + " of grace to pay before the account locks"
-                            + (deadline != null ? " on " + dateLabel(deadline) : "") + ".");
+                    subscription.getBillingType() == BillingType.COMMISSION
+                            ? "Your billing month ended on " + dateLabel(subscription.getEndDate()) + "."
+                                    + deadlineText
+                            : "Your license ended on " + dateLabel(subscription.getEndDate())
+                                    + "." + deadlineText);
         }
         if (pending != null) {
             if (pending.getKind() == SubscriptionPaymentRequest.RequestKind.COMMISSION_BILL) {
@@ -417,6 +636,8 @@ public class TenantSubscriptionService {
                 .inGrace(inGrace)
                 .graceDays(graceDays)
                 .daysLeft(daysLeft(subscription, now, locked))
+                .paygAccrued(paygAccrued(tenant.getId(), subscription))
+                .paygOwed(paygOwed(tenant.getId(), subscription))
                 .build();
     }
 

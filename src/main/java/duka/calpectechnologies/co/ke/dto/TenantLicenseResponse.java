@@ -30,4 +30,6 @@ public class TenantLicenseResponse {
     private boolean inGrace;
     private Integer graceDays;
     private Long daysLeft;
+    private BigDecimal paygAccrued;
+    private BigDecimal paygOwed;
 }

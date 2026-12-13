@@ -19,6 +19,11 @@ public interface UserRepository extends JpaRepository<User, Long> {
     // Find by email across all tenants (for login - need to find tenant first)
     @Query("SELECT u FROM User u WHERE u.email = :email AND u.active = true")
     Optional<User> findByEmailAndActiveTrue(@Param("email") String email);
+
+    // Find by email regardless of active state so login can tell a
+    // deactivated account apart from an unknown one
+    @Query("SELECT u FROM User u WHERE u.email = :email")
+    Optional<User> findByEmail(@Param("email") String email);
     
     // Check if email exists in tenant
     @Query("SELECT CASE WHEN COUNT(u) > 0 THEN true ELSE false END FROM User u WHERE u.email = :email AND u.tenantId = :tenantId")

@@ -219,18 +219,19 @@ public class ReceiptService {
      * Email receipt to customer
      */
     public void emailReceipt(Long saleId, String emailAddress) {
+        Long tenantId = TenantContext.getCurrentTenant();
         SaleResponse sale = saleService.getSaleById(saleId);
+        TenantSettings settings = tenantSettingsRepository.findByTenantId(tenantId)
+                .orElse(TenantSettings.builder().tenantId(tenantId).build());
         byte[] pdfReceipt = generateReceiptPdf(saleId);
-        
-        String subject = "Receipt #" + sale.getReceiptNumber();
-        String body = "Dear " + (sale.getCustomerName() != null ? sale.getCustomerName() : "Customer") + ",\n\n" +
-                "Thank you for your purchase. Please find your receipt attached.\n\n" +
-                "Receipt Number: " + sale.getReceiptNumber() + "\n" +
-                "Date: " + sale.getSaleTime().format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")) + "\n" +
-                "Total: " + sale.getTotalAmount() + "\n\n" +
-                "Best regards";
-        
-        emailService.sendEmailWithAttachment(emailAddress, subject, body, pdfReceipt, "receipt.pdf");
+
+        emailService.sendReceiptEmail(emailAddress,
+                sale.getCustomerName() != null ? sale.getCustomerName() : "Customer",
+                sale.getReceiptNumber(),
+                sale.getSaleTime().format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")),
+                formatCurrency(sale.getTotalAmount(), settings.getCurrency()),
+                settings.getBusinessName(),
+                pdfReceipt, "receipt.pdf");
     }
     
     // PDF Helper methods

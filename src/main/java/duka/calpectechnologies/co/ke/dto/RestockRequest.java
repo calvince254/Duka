@@ -35,6 +35,16 @@ public class RestockRequest {
     // false: only this new batch keeps the new price, older batches keep theirs.
     private Boolean applyToAllStock;
 
+    // Wholesale pricing for this product/variant. null leaves the current
+    // setting untouched; false switches wholesale pricing off.
+    private Boolean allowWholesale;
+
+    @Min(value = 2, message = "Wholesale minimum quantity must be at least 2")
+    private Integer wholesaleMinQty;
+
+    @DecimalMin(value = "0.01", message = "Wholesale price must be greater than 0")
+    private BigDecimal wholesalePrice;
+
     @Size(max = 255, message = "Note must not exceed 255 characters")
     private String note;
 

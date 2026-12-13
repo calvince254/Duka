@@ -24,6 +24,8 @@ public class SubscriptionResponse {
     private boolean offlineEnabled;
     private boolean reportsEnabled;
     private boolean apiAccessEnabled;
+    private BigDecimal paygAccrued;
+    private BigDecimal paygOwed;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;
     
@@ -154,6 +156,22 @@ public class SubscriptionResponse {
     
     public void setApiAccessEnabled(boolean apiAccessEnabled) {
         this.apiAccessEnabled = apiAccessEnabled;
+    }
+    
+    public BigDecimal getPaygAccrued() {
+        return paygAccrued;
+    }
+    
+    public void setPaygAccrued(BigDecimal paygAccrued) {
+        this.paygAccrued = paygAccrued;
+    }
+    
+    public BigDecimal getPaygOwed() {
+        return paygOwed;
+    }
+    
+    public void setPaygOwed(BigDecimal paygOwed) {
+        this.paygOwed = paygOwed;
     }
     
     public LocalDateTime getCreatedAt() {

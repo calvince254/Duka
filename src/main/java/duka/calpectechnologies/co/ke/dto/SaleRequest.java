@@ -9,6 +9,7 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.math.BigDecimal;
+import java.time.LocalDateTime;
 import java.util.List;
 
 @Data
@@ -41,6 +42,9 @@ public class SaleRequest {
     
     // Timestamp from the device (for offline sales)
     private Long clientTimestamp;
+
+    // Local sale time reported by an offline client; otherwise derived from clientTimestamp.
+    private LocalDateTime saleTime;
 
     // Open cart that held stock reservations for this sale
     private String cartRef;

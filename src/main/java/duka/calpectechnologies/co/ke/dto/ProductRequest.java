@@ -55,4 +55,11 @@ public class ProductRequest {
     private Boolean active;
 
     private Boolean online;
+
+    // Wholesale pricing; same rules as restocking. Omitted (null) leaves it unchanged.
+    private Boolean allowWholesale;
+
+    private Integer wholesaleMinQty;
+
+    private BigDecimal wholesalePrice;
 }

@@ -4,6 +4,7 @@ import duka.calpectechnologies.co.ke.dto.BulkRestockRequest;
 import duka.calpectechnologies.co.ke.dto.ProductBatchRequest;
 import duka.calpectechnologies.co.ke.dto.ProductImageResponse;
 import duka.calpectechnologies.co.ke.dto.ProductOnlineRequest;
+import duka.calpectechnologies.co.ke.dto.ProductPriceOption;
 import duka.calpectechnologies.co.ke.dto.ProductRequest;
 import duka.calpectechnologies.co.ke.dto.ProductResponse;
 import duka.calpectechnologies.co.ke.dto.RestockRequest;
@@ -31,6 +32,7 @@ import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -337,12 +339,27 @@ public class ProductService {
             product.setUnit(trimToNull(request.getUnit()));
         }
         // Price and cost are owned by Inventory restocking; only change them when supplied.
+        // Changing the price directly would strand open batches at a price nobody can sell.
         if (request.getPrice() != null) {
+            if (product.getPrice() == null || request.getPrice().compareTo(product.getPrice()) != 0) {
+                long openUnits = stockLotRepository.sumRemaining(tenantId, product.getId());
+                if (openUnits > 0) {
+                    throw new BadRequestException(
+                            "Change the selling price from Inventory restock so every open batch keeps a sellable price.");
+                }
+            }
             product.setPrice(request.getPrice());
         }
         if (request.getCostPrice() != null) {
             product.setCostPrice(request.getCostPrice());
         }
+        applyWholesale(
+                product,
+                request.getAllowWholesale(),
+                request.getWholesaleMinQty(),
+                request.getWholesalePrice(),
+                request.getPrice() != null ? request.getPrice() : product.getPrice()
+        );
         product.setDescription(trimToNull(request.getDescription()));
         if (request.getActive() != null) {
             product.setActive(request.getActive());
@@ -513,17 +530,28 @@ public class ProductService {
      */
     @Transactional
     public RestockResponse restockProduct(Long productId, RestockRequest request, Long userId, Long tenantId) {
-        Product product = productRepository.findByIdAndTenantId(productId, tenantId)
+        // Lock the row so a concurrent sale cannot read stale stock mid-restock.
+        Product product = productRepository.findForUpdate(productId, tenantId)
                 .orElseThrow(() -> new ResourceNotFoundException("Product", "id", productId));
         if (!product.isActive()) {
             throw new BadRequestException("Inactive products cannot be restocked");
         }
 
+        int previousStock = product.getQuantity() == null ? 0 : product.getQuantity();
+        boolean applyToAllStock = Boolean.TRUE.equals(request.getApplyToAllStock());
         if (request.getPrice() != null) {
             if (request.getPrice().compareTo(BigDecimal.ZERO) <= 0) {
                 throw new BadRequestException("Selling price must be greater than 0");
             }
-            product.setPrice(request.getPrice());
+            // Open batches keep their own price unless the user chose to apply
+            // the new price to all stock. The catalog price follows the newest
+            // batch only when no unbatched legacy stock would be repriced.
+            int legacyUnits = Math.max(0, previousStock
+                    - (int) Math.min(stockLotRepository.sumRemaining(tenantId, product.getId()),
+                            previousStock));
+            if (applyToAllStock || legacyUnits == 0) {
+                product.setPrice(request.getPrice());
+            }
         }
         if (request.getCostPrice() != null) {
             if (request.getCostPrice().compareTo(BigDecimal.ZERO) < 0) {
@@ -534,8 +562,8 @@ public class ProductService {
         if (product.getPrice() == null || product.getPrice().compareTo(BigDecimal.ZERO) <= 0) {
             throw new BadRequestException("Set a selling price before restocking this product");
         }
+        applyWholesaleSettings(product, request);
 
-        int previousStock = product.getQuantity() == null ? 0 : product.getQuantity();
         int added = request.getQuantity();
         int newStock = previousStock + added;
 
@@ -565,7 +593,7 @@ public class ProductService {
                 .quantityReceived(added)
                 .quantityRemaining(added)
                 .unitCost(request.getCostPrice())
-                .sellingPrice(product.getPrice())
+                .sellingPrice(request.getPrice())
                 .note(request.getNote())
                 .supplierName(supplierName)
                 .supplierPhone(supplierPhone)
@@ -573,9 +601,10 @@ public class ProductService {
                 .createdBy(userName)
                 .build());
 
-        // Unless this batch keeps its own price, move all stock on hand to the new selling price.
-        if (request.getApplyToAllStock() == null || request.getApplyToAllStock()) {
-            stockLotRepository.repriceOpenLots(tenantId, product.getId(), product.getPrice());
+        // Reprice open batches only when the user explicitly chose to apply the
+        // new price to all stock; otherwise each batch keeps its own price.
+        if (applyToAllStock) {
+            stockLotRepository.repriceOpenLots(tenantId, product.getId(), request.getPrice());
         }
 
         StockMovement movement = StockMovement.builder()
@@ -608,21 +637,84 @@ public class ProductService {
                 .build();
     }
 
+    /**
+     * Applies the optional wholesale settings sent with a restock. A null flag
+     * leaves the product's current setting unchanged.
+     */
+    private void applyWholesaleSettings(Product product, RestockRequest request) {
+        applyWholesale(
+                product,
+                request.getAllowWholesale(),
+                request.getWholesaleMinQty(),
+                request.getWholesalePrice(),
+                request.getPrice() != null ? request.getPrice() : product.getPrice()
+        );
+    }
+
+    /**
+     * Shared wholesale rule for restocks and product edits. A null [allow]
+     * leaves the product's current setting unchanged; false clears it.
+     */
+    private void applyWholesale(
+            Product product,
+            Boolean allow,
+            Integer minQty,
+            BigDecimal wholesalePrice,
+            BigDecimal retailPrice
+    ) {
+        if (allow == null) {
+            return;
+        }
+        if (!allow) {
+            product.setWholesaleEnabled(false);
+            product.setWholesaleMinQty(null);
+            product.setWholesalePrice(null);
+            return;
+        }
+        if (minQty == null || minQty < 2) {
+            throw new BadRequestException("Wholesale minimum quantity must be at least 2");
+        }
+        if (wholesalePrice == null || wholesalePrice.compareTo(BigDecimal.ZERO) <= 0) {
+            throw new BadRequestException("Wholesale price must be greater than 0");
+        }
+        if (retailPrice != null && wholesalePrice.compareTo(retailPrice) >= 0) {
+            throw new BadRequestException("Wholesale price must be lower than the selling price");
+        }
+        product.setWholesaleEnabled(true);
+        product.setWholesaleMinQty(minQty);
+        product.setWholesalePrice(wholesalePrice);
+    }
+
     @Transactional
     public List<RestockResponse> restockProducts(BulkRestockRequest request, Long userId, Long tenantId) {
-        List<RestockResponse> responses = new ArrayList<>();
-        for (BulkRestockRequest.Item item : request.getItems()) {
+        // Lock products in ascending id order so two bulk restocks cannot deadlock.
+        List<BulkRestockRequest.Item> ordered = request.getItems().stream()
+                .sorted(java.util.Comparator.comparing(BulkRestockRequest.Item::getProductId))
+                .toList();
+        Map<Long, RestockResponse> byProduct = new LinkedHashMap<>();
+        for (BulkRestockRequest.Item item : ordered) {
             RestockRequest single = RestockRequest.builder()
                     .quantity(item.getQuantity())
                     .price(item.getPrice())
                     .costPrice(item.getCostPrice())
                     .applyToAllStock(item.getApplyToAllStock())
+                    .allowWholesale(item.getAllowWholesale())
+                    .wholesaleMinQty(item.getWholesaleMinQty())
+                    .wholesalePrice(item.getWholesalePrice())
                     .note(request.getNote())
                     .supplierName(request.getSupplierName())
                     .supplierPhone(request.getSupplierPhone())
                     .receiptPath(request.getReceiptPath())
                     .build();
-            responses.add(restockProduct(item.getProductId(), single, userId, tenantId));
+            byProduct.put(item.getProductId(),
+                    restockProduct(item.getProductId(), single, userId, tenantId));
+        }
+        List<RestockResponse> responses = new ArrayList<>();
+        for (BulkRestockRequest.Item item : request.getItems()) {
+            RestockResponse response = byProduct.get(item.getProductId());
+            if (response != null) {
+                responses.add(response);
+            }
         }
         return responses;
     }
@@ -686,28 +778,30 @@ public class ProductService {
 
     private ProductResponse toResponse(Product product) {
         return toResponse(product,
-                productImageService.listFor(product.getTenantId(), product.getId()));
+                productImageService.listFor(product.getTenantId(), product.getId()),
+                null, null);
     }
 
-    /** Batch variant: loads each product's photos in a single query. */
+    /** Batch variant: loads photos and open batches for all products in two queries. */
     private List<ProductResponse> toResponses(List<Product> products) {
         if (products.isEmpty()) {
             return List.of();
         }
         Long tenantId = products.get(0).getTenantId();
-        var imagesByProduct = productImageService.listForAll(
-                tenantId, products.stream().map(Product::getId).toList());
+        List<Long> ids = products.stream().map(Product::getId).toList();
+        var imagesByProduct = productImageService.listForAll(tenantId, ids);
+        Map<Long, List<StockLot>> lotsByProduct = stockLotRepository
+                .findByTenantIdAndProductIdInAndQuantityRemainingGreaterThanOrderByCreatedAtAscIdAsc(
+                        tenantId, ids, 0)
+                .stream()
+                .collect(Collectors.groupingBy(StockLot::getProductId));
         return products.stream()
                 .map(product -> toResponse(product,
-                        imagesByProduct.getOrDefault(product.getId(), List.of())))
+                        imagesByProduct.getOrDefault(product.getId(), List.of()),
+                        null, null, lotsByProduct.getOrDefault(product.getId(), List.of())))
                 .toList();
     }
 
-    private ProductResponse toResponse(Product product, List<ProductImageResponse> images) {
-        return toResponse(product, images, null);
-    }
-
-    /** {@code priceOverride} is set only when a price-bound label token was scanned. */
     private ProductResponse toResponse(Product product, List<ProductImageResponse> images,
                                        BigDecimal priceOverride) {
         return toResponse(product, images, priceOverride, null);
@@ -715,6 +809,19 @@ public class ProductService {
 
     private ProductResponse toResponse(Product product, List<ProductImageResponse> images,
                                        BigDecimal priceOverride, Integer quantityOverride) {
+        List<StockLot> lots = stockLotRepository
+                .findByTenantIdAndProductIdAndQuantityRemainingGreaterThanOrderByCreatedAtAscIdAsc(
+                        product.getTenantId(), product.getId(), 0);
+        return toResponse(product, images, priceOverride, quantityOverride, lots);
+    }
+
+    private ProductResponse toResponse(Product product, List<ProductImageResponse> images,
+                                       BigDecimal priceOverride, Integer quantityOverride,
+                                       List<StockLot> openLots) {
+        List<ProductPriceOption> options = priceOverride != null
+                ? List.of(new ProductPriceOption(priceOverride,
+                        quantityOverride != null ? quantityOverride : 0))
+                : priceOptions(product, openLots);
         return ProductResponse.builder()
                 .id(product.getId())
                 .name(product.getName())
@@ -725,6 +832,9 @@ public class ProductService {
                 .variantAttributes(product.getVariantAttributes())
                 .price(priceOverride != null ? priceOverride : product.getPrice())
                 .costPrice(product.getCostPrice())
+                .wholesaleEnabled(product.isWholesaleEnabled())
+                .wholesaleMinQty(product.getWholesaleMinQty())
+                .wholesalePrice(product.getWholesalePrice())
                 .quantity(quantityOverride != null ? quantityOverride : product.getQuantity())
                 .unit(product.getUnit())
                 .stocked(Boolean.TRUE.equals(product.getStocked()))
@@ -734,9 +844,35 @@ public class ProductService {
                 .active(product.getActive())
                 .online(Boolean.TRUE.equals(product.getOnline()))
                 .images(images)
+                .priceOptions(options)
                 .createdAt(product.getCreatedAt())
                 .updatedAt(product.getUpdatedAt())
                 .build();
+    }
+
+    /**
+     * Stock still on hand per selling price. Batches keep the price they were
+     * restocked at; units that predate batches count at the catalog price.
+     */
+    private List<ProductPriceOption> priceOptions(Product product, List<StockLot> openLots) {
+        Map<BigDecimal, Integer> byPrice = new LinkedHashMap<>();
+        int batchedUnits = 0;
+        for (StockLot lot : openLots) {
+            if (lot.getSellingPrice() == null || lot.getQuantityRemaining() == null) {
+                continue;
+            }
+            byPrice.merge(lot.getSellingPrice(), lot.getQuantityRemaining(), Integer::sum);
+            batchedUnits += lot.getQuantityRemaining();
+        }
+        int onHand = product.getQuantity() == null ? 0 : product.getQuantity();
+        int legacyUnits = Math.max(0, onHand - Math.min(batchedUnits, onHand));
+        if (legacyUnits > 0 && product.getPrice() != null) {
+            byPrice.merge(product.getPrice(), legacyUnits, Integer::sum);
+        }
+        return byPrice.entrySet().stream()
+                .filter(entry -> entry.getValue() > 0)
+                .map(entry -> new ProductPriceOption(entry.getKey(), entry.getValue()))
+                .toList();
     }
 
     private Map<String, Object> snapshot(Product product) {
@@ -754,6 +890,9 @@ public class ProductService {
         map.put("description", product.getDescription());
         map.put("active", product.isActive());
         map.put("online", Boolean.TRUE.equals(product.getOnline()));
+        map.put("wholesaleEnabled", product.isWholesaleEnabled());
+        map.put("wholesaleMinQty", product.getWholesaleMinQty());
+        map.put("wholesalePrice", product.getWholesalePrice());
         return map;
     }
 

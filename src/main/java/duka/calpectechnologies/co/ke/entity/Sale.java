@@ -12,12 +12,17 @@ import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
+
+
 @Entity
-@Table(name = "sales", indexes = {
-    @Index(name = "idx_sale_tenant", columnList = "tenant_id"),
-    @Index(name = "idx_sale_user", columnList = "user_id"),
-    @Index(name = "idx_sale_created", columnList = "tenant_id, created_at")
-})
+@Table(name = "sales",
+    uniqueConstraints = @UniqueConstraint(name = "uk_sales_tenant_reference",
+        columnNames = {"tenant_id", "reference_number"}),
+    indexes = {
+        @Index(name = "idx_sale_tenant", columnList = "tenant_id"),
+        @Index(name = "idx_sale_user", columnList = "user_id"),
+        @Index(name = "idx_sale_created", columnList = "tenant_id, created_at")
+    })
 @Filter(name = "tenantFilter", condition = "tenant_id = :tenantId")
 @Data
 @NoArgsConstructor
@@ -62,7 +67,7 @@ public class Sale {
     @Builder.Default
     private SaleStatus status = SaleStatus.COMPLETED;
 
-    @Column(name = "reference_number", unique = true, length = 50)
+    @Column(name = "reference_number", length = 50)
     private String referenceNumber;
 
     @Column(name = "device_id", length = 100)
@@ -81,19 +86,28 @@ public class Sale {
     @Builder.Default
     private List<SaleLineItem> lineItems = new ArrayList<>();
 
+    // Which stock batches paid for this sale, so refunds restore the right lots.
+    @OneToMany(mappedBy = "sale", cascade = CascadeType.ALL, orphanRemoval = true)
+    @Builder.Default
+    private List<SaleLotAllocation> lotAllocations = new ArrayList<>();
+
     @Column(name = "created_at", nullable = false, updatable = false)
     private LocalDateTime createdAt;
 
     @PrePersist
     protected void onCreate() {
-        createdAt = LocalDateTime.now();
+        // Offline sales keep the time they happened on the device.
+        if (createdAt == null) {
+            createdAt = LocalDateTime.now();
+        }
         if (referenceNumber == null) {
             referenceNumber = generateReferenceNumber();
         }
     }
 
-    private String generateReferenceNumber() {
-        return "S" + System.currentTimeMillis();
+    public static String generateReferenceNumber() {
+        return "S" + System.currentTimeMillis() + "-"
+                + java.util.UUID.randomUUID().toString().substring(0, 4).toUpperCase();
     }
 
     public String getReceiptNumber() {

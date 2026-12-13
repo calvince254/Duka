@@ -34,6 +34,12 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT p FROM Product p WHERE p.id = :id AND p.tenantId = :tenantId")
     Optional<Product> findForUpdate(@Param("id") Long id, @Param("tenantId") Long tenantId);
+
+    // Locks every product a sale touches in one statement. Always request ids
+    // in ascending order so concurrent sales cannot deadlock each other.
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("SELECT p FROM Product p WHERE p.id IN :ids AND p.tenantId = :tenantId ORDER BY p.id ASC")
+    List<Product> findAllForUpdate(@Param("ids") List<Long> ids, @Param("tenantId") Long tenantId);
     
     @Query("SELECT p FROM Product p WHERE p.qrCodeValue = :qrCode AND p.tenantId = :tenantId")
     Optional<Product> findByQrCodeValueAndTenantId(@Param("qrCode") String qrCode, @Param("tenantId") Long tenantId);

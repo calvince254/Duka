@@ -61,6 +61,11 @@ public class Subscription {
     @Column(name = "commission_percent", precision = 7, scale = 4)
     private BigDecimal commissionPercent;
 
+    // Commission refunded after a bill was approved; it pays the next monthly bill.
+    @Column(name = "commission_credit", precision = 12, scale = 4)
+    @Builder.Default
+    private BigDecimal commissionCredit = BigDecimal.ZERO;
+
     @Column(name = "max_users")
     @Builder.Default
     private int maxUsers = 2;

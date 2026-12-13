@@ -7,6 +7,7 @@ import duka.calpectechnologies.co.ke.entity.Tenant;
 import duka.calpectechnologies.co.ke.entity.User;
 import duka.calpectechnologies.co.ke.exception.BadRequestException;
 import duka.calpectechnologies.co.ke.exception.EmailNotVerifiedException;
+import duka.calpectechnologies.co.ke.exception.ForbiddenException;
 import duka.calpectechnologies.co.ke.exception.SessionConflictException;
 import duka.calpectechnologies.co.ke.exception.TenantInactiveException;
 import duka.calpectechnologies.co.ke.exception.UnauthorizedException;
@@ -95,7 +96,7 @@ public class AuthService {
                     .build();
         }
 
-        User user = userRepository.findByEmailAndActiveTrue(request.getEmail()).orElse(null);
+        User user = userRepository.findByEmail(request.getEmail()).orElse(null);
         if (user == null) {
             auditLogService.recordLogin(false, false, null, null, null,
                     request.getEmail(), null, "No active account with this email", ip);
@@ -108,6 +109,15 @@ public class AuthService {
             auditLogService.recordLogin(false, false, user.getTenantId(), user.getId(), user.getName(),
                     user.getEmail(), role, "Incorrect password", ip);
             throw new UnauthorizedException("Invalid email or password");
+        }
+
+        // Only reveal deactivation after the password checks out, so the
+        // message can't be used to probe which accounts exist.
+        if (!Boolean.TRUE.equals(user.getActive())) {
+            auditLogService.recordLogin(false, false, user.getTenantId(), user.getId(), user.getName(),
+                    user.getEmail(), role, "Account deactivated", ip);
+            throw new ForbiddenException(
+                    "This account has been deactivated. Contact your business owner to reactivate it.");
         }
 
         if (Boolean.FALSE.equals(user.getEmailVerified())) {

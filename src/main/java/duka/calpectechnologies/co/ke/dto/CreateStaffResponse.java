@@ -16,5 +16,4 @@ public class CreateStaffResponse {
     private String email;
     private String message;
     private Boolean emailSent;
-    private String tempPassword;
 }

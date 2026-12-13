@@ -19,6 +19,7 @@ import duka.calpectechnologies.co.ke.repository.TenantRepository;
 import duka.calpectechnologies.co.ke.repository.TenantSettingsRepository;
 import duka.calpectechnologies.co.ke.repository.UserRepository;
 import duka.calpectechnologies.co.ke.repository.UserRoleRepository;
+import duka.calpectechnologies.co.ke.util.PasswordGenerator;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -34,8 +35,6 @@ import java.util.UUID;
 @RequiredArgsConstructor
 @Slf4j
 public class TenantService {
-
-    private static final String DEFAULT_OWNER_PASSWORD = "12345678";
 
     private final TenantRepository tenantRepository;
     private final UserRepository userRepository;
@@ -59,8 +58,9 @@ public class TenantService {
      */
     @Transactional
     public TenantRegistrationResponse registerTenant(TenantRegistrationRequest request) {
+        String tempPassword = PasswordGenerator.generateSecurePassword();
         return createTenant(request.getName(), request.getOwnerName(), request.getOwnerEmail(),
-                DEFAULT_OWNER_PASSWORD, true);
+                tempPassword, true);
     }
 
     /**
@@ -141,7 +141,8 @@ public class TenantService {
         log.info("Default settings created for tenant {}", savedTenant.getId());
 
         // Create the owner user. Self sign-ups must verify their email before login;
-        // platform-created tenants sign in with the default password and are pre-verified.
+        // platform-created tenants are pre-verified, receive a generated temporary
+        // password by email, and must change it on first login.
         String verificationToken = requirePasswordChange ? null : UUID.randomUUID().toString().replace("-", "");
         User owner = User.builder()
                 .tenantId(savedTenant.getId())
@@ -181,11 +182,24 @@ public class TenantService {
                     frontendBaseUrl + "/verify-email?token=" + verificationToken);
         }
 
+        boolean ownerEmailSent = false;
+        if (requirePasswordChange) {
+            ownerEmailSent = emailService.sendTenantOwnerWelcomeEmail(
+                    email, ownerName.trim(), rawPassword, name);
+        }
+
+        String message;
+        if (requirePasswordChange) {
+            message = ownerEmailSent
+                    ? "Tenant created successfully. Login details were emailed to " + email + "."
+                    : "Tenant created, but the welcome email could not be sent. Check the mail settings and reset the owner's password.";
+        } else {
+            message = "Account created. We emailed you an activation link - click it to verify your email, then sign in.";
+        }
+
         return TenantRegistrationResponse.builder()
                 .tenantId(savedTenant.getId())
-                .message(requirePasswordChange
-                        ? "Tenant registered successfully. Owner signs in with the default password and must change it on first login."
-                        : "Account created. We emailed you an activation link - click it to verify your email, then sign in.")
+                .message(message)
                 .build();
     }
 

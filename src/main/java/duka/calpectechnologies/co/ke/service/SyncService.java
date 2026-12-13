@@ -4,6 +4,7 @@ import duka.calpectechnologies.co.ke.dto.*;
 import duka.calpectechnologies.co.ke.entity.Product;
 import duka.calpectechnologies.co.ke.entity.TenantSettings;
 import duka.calpectechnologies.co.ke.exception.BadRequestException;
+import duka.calpectechnologies.co.ke.exception.DuplicateSaleReferenceException;
 import duka.calpectechnologies.co.ke.repository.ProductRepository;
 import duka.calpectechnologies.co.ke.repository.StockReservationRepository;
 import duka.calpectechnologies.co.ke.repository.TenantSettingsRepository;
@@ -23,17 +24,20 @@ public class SyncService {
     private final TenantSettingsRepository tenantSettingsRepository;
     private final StockReservationRepository stockReservationRepository;
     private final SaleService saleService;
+    private final OfflineSaleProcessor offlineSaleProcessor;
     private final TenantSettingsService tenantSettingsService;
     
     public SyncService(ProductRepository productRepository,
                        TenantSettingsRepository tenantSettingsRepository,
                        StockReservationRepository stockReservationRepository,
                        SaleService saleService,
+                       OfflineSaleProcessor offlineSaleProcessor,
                        TenantSettingsService tenantSettingsService) {
         this.productRepository = productRepository;
         this.tenantSettingsRepository = tenantSettingsRepository;
         this.stockReservationRepository = stockReservationRepository;
         this.saleService = saleService;
+        this.offlineSaleProcessor = offlineSaleProcessor;
         this.tenantSettingsService = tenantSettingsService;
     }
     
@@ -155,11 +159,23 @@ public class SyncService {
                 }
             }
             
-            // Create sale request
+            // Create sale request. The device reference (or a deterministic
+            // fallback) makes retries idempotent, and the sale keeps the time
+            // it was made offline instead of the upload time.
             SaleRequest saleRequest = new SaleRequest();
             saleRequest.setPaymentMethod(offlineSale.getPaymentMethod());
             saleRequest.setCustomerName(offlineSale.getCustomerName());
             saleRequest.setCustomerEmail(offlineSale.getCustomerEmail());
+            saleRequest.setSaleTime(offlineSale.getSaleTime());
+            String reference = offlineSale.getReferenceNumber();
+            if (reference == null || reference.isBlank()) {
+                String seed = offlineSale.getOfflineId() != null
+                        ? offlineSale.getOfflineId()
+                        : java.util.UUID.randomUUID().toString();
+                reference = "OFF-" + tenantId + "-" + seed;
+            }
+            saleRequest.setReferenceNumber(reference.length() > 50
+                    ? reference.substring(0, 50) : reference);
             
             List<SaleLineItemRequest> lineItems = offlineSale.getLineItems().stream()
                     .map(li -> {
@@ -172,8 +188,13 @@ public class SyncService {
                     .collect(Collectors.toList());
             saleRequest.setLineItems(lineItems);
             
-            // Create the sale
-            SaleResponse sale = saleService.createSale(saleRequest, userId);
+            SaleResponse sale;
+            try {
+                sale = offlineSaleProcessor.process(saleRequest, userId, tenantId);
+            } catch (DuplicateSaleReferenceException duplicate) {
+                // The first upload committed but its response was lost.
+                sale = saleService.createSale(saleRequest, userId, tenantId);
+            }
             
             result.setSuccess(true);
             result.setServerId(sale.getId());

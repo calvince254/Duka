@@ -85,19 +85,14 @@ public class UserService {
                 java.util.Map.of("name", savedUser.getName(), "email", savedUser.getEmail(),
                         "canSell", savedUser.getCanSell()));
 
-        // Send welcome email with temporary password
-        boolean emailSent = true;
-        try {
-            emailService.sendStaffWelcomeEmail(
-                    email,
-                    request.getName(),
-                    tempPassword,
-                    tenant.getName()
-            );
-        } catch (Exception e) {
-            log.warn("Failed to send welcome email to {}: {}", request.getEmail(), e.getMessage());
-            emailSent = false;
-        }
+        // The password is a secret: it is only ever sent to the new user's inbox,
+        // never returned in the API response or shown to the creating admin.
+        boolean emailSent = emailService.sendStaffWelcomeEmail(
+                email,
+                request.getName(),
+                tempPassword,
+                tenant.getName()
+        );
 
         log.info("Staff member created: {} ({}) for tenant {}", 
                 savedUser.getName(), savedUser.getEmail(), tenantId);
@@ -106,9 +101,10 @@ public class UserService {
                 .userId(savedUser.getId())
                 .name(savedUser.getName())
                 .email(savedUser.getEmail())
-                .message("Staff member created successfully" + (emailSent ? "" : " (email not sent)"))
+                .message(emailSent
+                        ? "Staff member created. Login details were emailed to " + savedUser.getEmail() + "."
+                        : "Staff member created, but the welcome email could not be sent. Check the mail settings and reset their password.")
                 .emailSent(emailSent)
-                .tempPassword(tempPassword)
                 .build();
     }
 

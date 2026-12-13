@@ -56,6 +56,18 @@ public class Product {
     @Column(name = "cost_price", precision = 10, scale = 2)
     private BigDecimal costPrice;
 
+    // Wholesale is optional per product/variant; it only applies once a cart
+    // line for this product reaches the minimum quantity.
+    @Column(name = "wholesale_enabled", nullable = false)
+    @Builder.Default
+    private boolean wholesaleEnabled = false;
+
+    @Column(name = "wholesale_min_qty")
+    private Integer wholesaleMinQty;
+
+    @Column(name = "wholesale_price", precision = 10, scale = 2)
+    private BigDecimal wholesalePrice;
+
     @Column(name = "stock_qty", nullable = false)
     @Builder.Default
     private Integer quantity = 0;

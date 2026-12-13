@@ -19,21 +19,21 @@ import java.math.RoundingMode;
 import java.time.LocalDateTime;
 import java.time.YearMonth;
 import java.time.format.TextStyle;
+import java.util.List;
 import java.util.Locale;
 
 /**
  * Pay-as-you-use billing follows each tenant's own cycle: a month from the
- * date the package started, plus the package grace days. When the grace ends
- * the tenant is locked and a bill covers every sale made in that window. Once
- * the bill is paid the next cycle restarts from the payment date, so days
- * spent locked are never charged. Cycles without sales roll forward silently.
+ * date the package started. The month's bill is issued as soon as the cycle
+ * ends, and the package grace days are the window to clear it. The tenant is
+ * locked when the grace ends, and the next month only starts once the bill is
+ * paid (the cycle restarts from the payment date, so days spent waiting are
+ * never charged). Cycles without sales roll forward silently.
  */
 @Service
 @RequiredArgsConstructor
 @Slf4j
 public class CommissionBillingService {
-
-    private static final int DEFAULT_GRACE_DAYS = 3;
 
     private final SubscriptionRepository subscriptionRepository;
     private final SubscriptionPaymentRequestRepository paymentRequestRepository;
@@ -69,43 +69,96 @@ public class CommissionBillingService {
         if (pkg == null) {
             return false;
         }
-        int graceDays = pkg.getGraceDays() != null ? Math.max(0, pkg.getGraceDays()) : DEFAULT_GRACE_DAYS;
 
         LocalDateTime now = LocalDateTime.now();
         LocalDateTime cycleStart = subscription.getStartDate();
         LocalDateTime cycleEnd = subscription.getEndDate();
-        boolean rolled = false;
+        BigDecimal credit = subscription.getCommissionCredit() != null
+                ? subscription.getCommissionCredit() : BigDecimal.ZERO;
+        boolean changed = false;
 
-        while (!now.isBefore(cycleEnd.plusDays(graceDays))) {
-            LocalDateTime billedThrough = cycleEnd.plusDays(graceDays);
-            BigDecimal amount = saleRepository.sumPlatformCommission(tenantId, cycleStart, billedThrough);
-            amount = amount != null ? amount.setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO;
-
-            if (amount.signum() > 0) {
-                if (rolled) {
+        while (!now.isBefore(cycleEnd)) {
+            // A bill already exists for this period, whatever its outcome. A
+            // rejected bill is not quietly re-issued by the scheduler.
+            if (paymentRequestRepository.existsByTenantIdAndKindAndPeriodStart(
+                    tenantId, SubscriptionPaymentRequest.RequestKind.COMMISSION_BILL,
+                    cycleStart.toLocalDate())) {
+                if (changed) {
                     subscriptionRepository.save(subscription);
-                }
-                if (!paymentRequestRepository.existsByTenantIdAndKindAndPeriodStart(
-                        tenantId, SubscriptionPaymentRequest.RequestKind.COMMISSION_BILL,
-                        cycleStart.toLocalDate())) {
-                    saveBill(subscription, pkg, tenantId, cycleStart, billedThrough, amount);
-                    return true;
                 }
                 return false;
             }
 
-            // Nothing was sold in this window: move the cycle forward instead of billing.
+            // The bill is exactly for the month, issued at the start of grace.
+            LocalDateTime billedThrough = cycleEnd;
+            BigDecimal amount = saleRepository.sumPlatformCommission(tenantId, cycleStart, billedThrough);
+            amount = amount != null ? amount.setScale(2, RoundingMode.HALF_UP) : BigDecimal.ZERO;
+
+            if (amount.signum() > 0) {
+                // Commission refunded after an earlier bill was paid offsets this one.
+                BigDecimal applied = credit.min(amount).setScale(2, RoundingMode.HALF_UP);
+                BigDecimal net = amount.subtract(applied);
+                credit = credit.subtract(applied);
+                subscription.setCommissionCredit(credit.max(BigDecimal.ZERO));
+                if (net.signum() > 0) {
+                    saveBill(subscription, pkg, tenantId, cycleStart, billedThrough, net);
+                    return true;
+                }
+                // Credit covered the whole month: roll forward like a no-sale month.
+            }
+
+            // Nothing was sold in this window (or credit covered it): move the
+            // cycle forward instead of billing.
             cycleStart = cycleEnd;
             cycleEnd = cycleEnd.plusMonths(1);
             subscription.setStartDate(cycleStart);
             subscription.setEndDate(cycleEnd);
-            rolled = true;
+            changed = true;
         }
 
-        if (rolled) {
+        if (changed) {
             subscriptionRepository.save(subscription);
         }
         return false;
+    }
+
+    /**
+     * A refund removes the commission that sale contributed. If the covering
+     * bill is still pending it is reduced; otherwise the amount becomes credit
+     * that offsets the next monthly bill.
+     */
+    @Transactional
+    public void applyRefundCredit(Long tenantId, duka.calpectechnologies.co.ke.entity.Sale sale,
+                                  BigDecimal refundAmount) {
+        if (sale == null || sale.getTotal() == null || sale.getTotal().signum() <= 0
+                || sale.getPlatformCommission() == null || sale.getPlatformCommission().signum() <= 0
+                || refundAmount == null || refundAmount.signum() <= 0) {
+            return;
+        }
+        Subscription subscription = subscriptionRepository.findByTenantId(tenantId).orElse(null);
+        if (subscription == null || subscription.getBillingType() != BillingType.COMMISSION) {
+            return;
+        }
+        BigDecimal proportion = refundAmount.divide(sale.getTotal(), 8, RoundingMode.HALF_UP);
+        BigDecimal commission = sale.getPlatformCommission()
+                .multiply(proportion).setScale(4, RoundingMode.HALF_UP);
+        if (commission.signum() <= 0) {
+            return;
+        }
+        BigDecimal credit = (subscription.getCommissionCredit() != null
+                ? subscription.getCommissionCredit() : BigDecimal.ZERO).add(commission);
+
+        List<SubscriptionPaymentRequest> covering = paymentRequestRepository
+                .findPendingBillsCoveringDay(tenantId, sale.getCreatedAt().toLocalDate());
+        if (!covering.isEmpty()) {
+            SubscriptionPaymentRequest bill = covering.get(0);
+            BigDecimal applied = credit.min(bill.getAmount()).setScale(2, RoundingMode.HALF_UP);
+            bill.setAmount(bill.getAmount().subtract(applied));
+            credit = credit.subtract(applied);
+            paymentRequestRepository.save(bill);
+        }
+        subscription.setCommissionCredit(credit.max(BigDecimal.ZERO));
+        subscriptionRepository.save(subscription);
     }
 
     private void saveBill(Subscription subscription, SubscriptionPackage pkg, Long tenantId,

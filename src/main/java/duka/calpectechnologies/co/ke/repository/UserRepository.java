@@ -53,4 +53,14 @@ public interface UserRepository extends JpaRepository<User, Long> {
 
     @Query("SELECT COUNT(u) FROM User u WHERE u.tenantId = :tenantId AND u.active = true AND u.canSell = true AND u.id <> :excludeUserId")
     long countOtherActiveSellers(@Param("tenantId") Long tenantId, @Param("excludeUserId") Long excludeUserId);
+
+    // Public storefront: the owner's photo stands in for a shop logo.
+    // Native SQL so the multi-tenant Hibernate filter does not hide it.
+    @Query(value = "SELECT u.* FROM users u "
+            + "JOIN user_roles ur ON ur.user_id = u.id "
+            + "JOIN roles r ON r.id = ur.role_id "
+            + "WHERE u.tenant_id = :tenantId AND u.active = 1 AND u.avatar_path IS NOT NULL "
+            + "AND r.tenant_id = :tenantId AND r.name = 'OWNER' "
+            + "ORDER BY u.id LIMIT 1", nativeQuery = true)
+    Optional<User> findOwnerWithAvatar(@Param("tenantId") Long tenantId);
 }

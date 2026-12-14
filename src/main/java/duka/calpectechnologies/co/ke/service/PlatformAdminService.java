@@ -29,6 +29,7 @@ public class PlatformAdminService {
     private final UserRoleRepository userRoleRepository;
     private final AuditLogService auditLogService;
     private final TenantSubscriptionService tenantSubscriptionService;
+    private final StoreTokenService storeTokenService;
     
     public PlatformAdminService(TenantRepository tenantRepository,
                                  SubscriptionRepository subscriptionRepository,
@@ -39,7 +40,8 @@ public class PlatformAdminService {
                                  RoleRepository roleRepository,
                                  UserRoleRepository userRoleRepository,
                                  AuditLogService auditLogService,
-                                 TenantSubscriptionService tenantSubscriptionService) {
+                                 TenantSubscriptionService tenantSubscriptionService,
+                                 StoreTokenService storeTokenService) {
         this.tenantRepository = tenantRepository;
         this.subscriptionRepository = subscriptionRepository;
         this.userRepository = userRepository;
@@ -50,6 +52,7 @@ public class PlatformAdminService {
         this.userRoleRepository = userRoleRepository;
         this.auditLogService = auditLogService;
         this.tenantSubscriptionService = tenantSubscriptionService;
+        this.storeTokenService = storeTokenService;
     }
     
     public Page<TenantResponse> getAllTenants(Pageable pageable) {
@@ -171,6 +174,9 @@ public class PlatformAdminService {
         response.setId(tenant.getId());
         response.setName(tenant.getName());
         response.setSubdomain(tenant.getSubdomain());
+        response.setStoreCode(tenant.getStoreCode() != null && !tenant.getStoreCode().isBlank()
+                ? tenant.getStoreCode()
+                : storeTokenService.create(tenant.getId()));
         response.setContactEmail(tenant.getContactEmail());
         response.setContactPhone(tenant.getContactPhone());
         response.setActive(tenant.isActive());

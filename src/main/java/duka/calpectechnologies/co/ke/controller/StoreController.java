@@ -29,6 +29,11 @@ public class StoreController {
     private final StoreService storeService;
     private final StoreInquiryService storeInquiryService;
 
+    @GetMapping("/directory")
+    public ResponseEntity<List<StoreInfoResponse>> getDirectory() {
+        return ResponseEntity.ok(storeService.getDirectory());
+    }
+
     @GetMapping("/{slug}")
     public ResponseEntity<StoreInfoResponse> getStore(@PathVariable String slug) {
         return ResponseEntity.ok(storeService.getInfo(slug));

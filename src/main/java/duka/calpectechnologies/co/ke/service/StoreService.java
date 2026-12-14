@@ -13,6 +13,7 @@ import duka.calpectechnologies.co.ke.repository.ProductRepository;
 import duka.calpectechnologies.co.ke.repository.SaleRepository;
 import duka.calpectechnologies.co.ke.repository.TenantRepository;
 import duka.calpectechnologies.co.ke.repository.TenantSettingsRepository;
+import duka.calpectechnologies.co.ke.repository.UserRepository;
 import duka.calpectechnologies.co.ke.util.ShopLocations;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -46,10 +47,28 @@ public class StoreService {
     private final ProductImageService productImageService;
     private final SaleRepository saleRepository;
     private final StoreTokenService storeTokenService;
+    private final UserRepository userRepository;
+    private final AvatarStorageService avatarStorageService;
 
     @Transactional(readOnly = true)
     public StoreInfoResponse getInfo(String slug) {
-        Tenant tenant = resolveTenant(slug);
+        return buildInfo(resolveTenant(slug));
+    }
+
+    /** Every active shop, using the same public profile as its own storefront. */
+    @Transactional(readOnly = true)
+    public List<StoreInfoResponse> getDirectory() {
+        return tenantRepository.findAll().stream()
+                .filter(Tenant::isActive)
+                .map(this::buildInfo)
+                .sorted(Comparator.comparing(
+                        (StoreInfoResponse info) -> info.getBusinessName() == null
+                                ? "" : info.getBusinessName(),
+                        String.CASE_INSENSITIVE_ORDER))
+                .toList();
+    }
+
+    private StoreInfoResponse buildInfo(Tenant tenant) {
         TenantSettings settings = tenantSettingsRepository.findByTenantId(tenant.getId()).orElse(null);
         List<Product> online = onlineProducts(tenant.getId());
         List<String> categories = online.stream()
@@ -73,6 +92,7 @@ public class StoreService {
                 .email(firstNonBlank(
                         settings == null ? null : settings.getBusinessEmail(),
                         tenant.getContactEmail()))
+                .avatarUrl(ownerAvatarUrl(tenant.getId()))
                 .categories(categories)
                 .productCount(families(online).size())
                 .build();
@@ -336,6 +356,13 @@ public class StoreService {
             throw new ResourceNotFoundException("Store", "name", slug);
         }
         return matches.get(0);
+    }
+
+    private String ownerAvatarUrl(Long tenantId) {
+        return userRepository.findOwnerWithAvatar(tenantId)
+                .map(owner -> avatarStorageService.publicUrl(
+                        tenantId, owner.getId(), owner.getAvatarPath()))
+                .orElse(null);
     }
 
     private static String businessName(Tenant tenant, TenantSettings settings) {

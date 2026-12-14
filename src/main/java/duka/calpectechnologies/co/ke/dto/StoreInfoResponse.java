@@ -20,6 +20,7 @@ public class StoreInfoResponse {
     private List<ShopLocation> locations;
     private String phone;
     private String email;
+    private String avatarUrl;
     private List<String> categories;
     private int productCount;
 }

@@ -7,6 +7,7 @@ public class TenantResponse {
     private Long id;
     private String name;
     private String subdomain;
+    private String storeCode;
     private String contactEmail;
     private String contactPhone;
     private boolean active;
@@ -40,6 +41,14 @@ public class TenantResponse {
     
     public void setSubdomain(String subdomain) {
         this.subdomain = subdomain;
+    }
+    
+    public String getStoreCode() {
+        return storeCode;
+    }
+    
+    public void setStoreCode(String storeCode) {
+        this.storeCode = storeCode;
     }
     
     public String getContactEmail() {

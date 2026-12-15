@@ -21,6 +21,7 @@ public class TenantSettingsResponse {
     private String businessPhone;
     private String businessAddress;
     private java.util.List<duka.calpectechnologies.co.ke.dto.ShopLocation> businessLocations;
+    private java.util.List<String> businessTypes;
     private String taxId;
     private BigDecimal taxRate;
     private LocalDateTime createdAt;
@@ -137,6 +138,14 @@ public class TenantSettingsResponse {
     
     public void setBusinessLocations(java.util.List<duka.calpectechnologies.co.ke.dto.ShopLocation> businessLocations) {
         this.businessLocations = businessLocations;
+    }
+
+    public java.util.List<String> getBusinessTypes() {
+        return businessTypes;
+    }
+
+    public void setBusinessTypes(java.util.List<String> businessTypes) {
+        this.businessTypes = businessTypes;
     }
     
     public String getTaxId() {

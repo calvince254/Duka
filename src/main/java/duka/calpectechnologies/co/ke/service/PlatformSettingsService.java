@@ -3,6 +3,7 @@ package duka.calpectechnologies.co.ke.service;
 import duka.calpectechnologies.co.ke.dto.PlatformSettingsRequest;
 import duka.calpectechnologies.co.ke.entity.PlatformSetting;
 import duka.calpectechnologies.co.ke.repository.PlatformSettingRepository;
+import duka.calpectechnologies.co.ke.util.BusinessTypes;
 import lombok.RequiredArgsConstructor;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -37,6 +38,10 @@ public class PlatformSettingsService {
         settings.setSupportPhone(trimToNull(request.supportPhone()));
         settings.setPaymentInstructions(trimToNull(request.paymentInstructions()));
         settings.setAllowSelfRegistration(request.allowSelfRegistration());
+        if (request.businessTypes() != null) {
+            settings.setCustomBusinessTypes(BusinessTypes.write(
+                    BusinessTypes.cleanPlatformExtra(request.businessTypes())));
+        }
         PlatformSetting saved = platformSettingRepository.save(settings);
         auditLogService.recordPlatformAction("platform-settings", SETTINGS_ID, "UPDATE",
                 "Platform settings updated", before,

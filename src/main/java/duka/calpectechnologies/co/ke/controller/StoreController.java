@@ -1,10 +1,13 @@
 package duka.calpectechnologies.co.ke.controller;
 
+import duka.calpectechnologies.co.ke.dto.StoreDirectoryProductDetailResponse;
+import duka.calpectechnologies.co.ke.dto.StoreDirectoryProductResponse;
 import duka.calpectechnologies.co.ke.dto.StoreInfoResponse;
 import duka.calpectechnologies.co.ke.dto.StoreInquiryCreateRequest;
 import duka.calpectechnologies.co.ke.dto.StoreInquiryCreatedResponse;
 import duka.calpectechnologies.co.ke.dto.StoreProductDetailResponse;
 import duka.calpectechnologies.co.ke.dto.StoreProductResponse;
+import duka.calpectechnologies.co.ke.service.BusinessTypeCatalogService;
 import duka.calpectechnologies.co.ke.service.StoreInquiryService;
 import duka.calpectechnologies.co.ke.service.StoreService;
 import jakarta.validation.Valid;
@@ -28,10 +31,29 @@ public class StoreController {
 
     private final StoreService storeService;
     private final StoreInquiryService storeInquiryService;
+    private final BusinessTypeCatalogService businessTypeCatalogService;
 
     @GetMapping("/directory")
     public ResponseEntity<List<StoreInfoResponse>> getDirectory() {
         return ResponseEntity.ok(storeService.getDirectory());
+    }
+
+    @GetMapping("/business-types")
+    public ResponseEntity<List<String>> getBusinessTypes() {
+        return ResponseEntity.ok(businessTypeCatalogService.effective());
+    }
+
+    @GetMapping("/directory/products")
+    public ResponseEntity<List<StoreDirectoryProductResponse>> searchDirectoryProducts(
+            @RequestParam(required = false) String search,
+            @RequestParam(required = false) String type) {
+        return ResponseEntity.ok(storeService.searchDirectoryProducts(search, type));
+    }
+
+    @GetMapping("/directory/products/{slug}/{productName}")
+    public ResponseEntity<StoreDirectoryProductDetailResponse> getDirectoryProduct(
+            @PathVariable String slug, @PathVariable String productName) {
+        return ResponseEntity.ok(storeService.getDirectoryProduct(slug, productName));
     }
 
     @GetMapping("/{slug}")

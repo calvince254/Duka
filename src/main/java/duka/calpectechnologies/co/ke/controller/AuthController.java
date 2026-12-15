@@ -91,7 +91,8 @@ public class AuthController {
     @PostMapping("/login")
     public ResponseEntity<LoginResponse> login(@Valid @RequestBody LoginRequest request,
                                                HttpServletRequest httpRequest) {
-        LoginResponse response = authService.login(request, clientIp(httpRequest));
+        LoginResponse response = authService.login(request, clientIp(httpRequest),
+                httpRequest.getHeader("User-Agent"));
         return ResponseEntity.ok(response);
     }
 

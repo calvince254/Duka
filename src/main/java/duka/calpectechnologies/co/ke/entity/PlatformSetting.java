@@ -37,6 +37,11 @@ public class PlatformSetting {
     @Builder.Default
     private boolean allowSelfRegistration = true;
 
+    /** Extra shop types the platform admin added on top of the built-in catalog (JSON array). */
+    @Lob
+    @Column(name = "custom_business_types", columnDefinition = "TEXT")
+    private String customBusinessTypes;
+
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
 

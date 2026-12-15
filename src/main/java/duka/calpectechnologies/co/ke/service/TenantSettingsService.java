@@ -9,6 +9,7 @@ import duka.calpectechnologies.co.ke.exception.ResourceNotFoundException;
 import duka.calpectechnologies.co.ke.repository.TenantSettingsRepository;
 import duka.calpectechnologies.co.ke.repository.UserRepository;
 import duka.calpectechnologies.co.ke.security.TenantContext;
+import duka.calpectechnologies.co.ke.util.BusinessTypes;
 import duka.calpectechnologies.co.ke.util.ShopLocations;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
@@ -24,13 +25,16 @@ public class TenantSettingsService {
     private final TenantSettingsRepository tenantSettingsRepository;
     private final UserRepository userRepository;
     private final AuditLogService auditLogService;
+    private final BusinessTypeCatalogService businessTypeCatalogService;
     
     public TenantSettingsService(TenantSettingsRepository tenantSettingsRepository,
                                  UserRepository userRepository,
-                                 AuditLogService auditLogService) {
+                                 AuditLogService auditLogService,
+                                 BusinessTypeCatalogService businessTypeCatalogService) {
         this.tenantSettingsRepository = tenantSettingsRepository;
         this.userRepository = userRepository;
         this.auditLogService = auditLogService;
+        this.businessTypeCatalogService = businessTypeCatalogService;
     }
     
     public TenantSettingsResponse getCurrentTenantSettings() {
@@ -93,6 +97,14 @@ public class TenantSettingsService {
                     .filter(address -> address != null && !address.isBlank())
                     .findFirst()
                     .ifPresent(settings::setBusinessAddress);
+        }
+        if (request.getBusinessTypes() != null) {
+            List<String> cleanedTypes = BusinessTypes.cleanAgainst(request.getBusinessTypes(),
+                    businessTypeCatalogService.effective());
+            if (cleanedTypes.isEmpty()) {
+                throw new BadRequestException("Pick at least one shop type.");
+            }
+            settings.setBusinessTypes(BusinessTypes.write(cleanedTypes));
         }
         if (request.getTaxId() != null) {
             settings.setTaxId(request.getTaxId());
@@ -188,6 +200,7 @@ public class TenantSettingsService {
         map.put("businessPhone", settings.getBusinessPhone());
         map.put("businessAddress", settings.getBusinessAddress());
         map.put("businessLocations", settings.getBusinessLocations());
+        map.put("businessTypes", settings.getBusinessTypes());
         map.put("taxId", settings.getTaxId());
         map.put("taxRate", settings.getTaxRate());
         return map;
@@ -206,6 +219,7 @@ public class TenantSettingsService {
         response.setBusinessPhone(settings.getBusinessPhone());
         response.setBusinessAddress(settings.getBusinessAddress());
         response.setBusinessLocations(ShopLocations.read(settings.getBusinessLocations()));
+        response.setBusinessTypes(BusinessTypes.read(settings.getBusinessTypes()));
         response.setTaxId(settings.getTaxId());
         response.setTaxRate(settings.getTaxRate());
         response.setUpdatedAt(settings.getUpdatedAt());

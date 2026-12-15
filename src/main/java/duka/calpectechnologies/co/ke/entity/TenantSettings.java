@@ -43,6 +43,10 @@ public class TenantSettings {
     @Column(name = "business_locations", length = 2000)
     private String businessLocations;
 
+    // JSON array of catalog shop types (max five); used by the public directory filter.
+    @Column(name = "business_types", length = 1000)
+    private String businessTypes;
+
     @Column(name = "business_phone", length = 50)
     private String businessPhone;
 

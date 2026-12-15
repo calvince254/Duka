@@ -20,6 +20,9 @@ public interface ProductRepository extends JpaRepository<Product, Long> {
 
     List<Product> findAllByTenantIdAndActiveTrueAndOnlineTrue(Long tenantId);
 
+    // Public directory search: every shop's online products in one pass.
+    List<Product> findAllByActiveTrueAndOnlineTrue();
+
     List<Product> findAllByTenantIdAndGroupName(Long tenantId, String groupName);
 
     List<Product> findAllByTenantId(Long tenantId);

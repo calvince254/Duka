@@ -23,4 +23,13 @@ public class LoginRequest {
     /** Retry with true to end any session already signed in on another device. */
     @Builder.Default
     private Boolean forceLogin = false;
+
+    /** Stable id for this browser or app install, used to recognise re-sign-ins from the same client. */
+    private String clientId;
+
+    /** Client-supplied label such as "Chrome on Windows" or "Calpex Duka app on android". */
+    private String device;
+
+    /** IANA timezone of the signing-in client, for an approximate location label. */
+    private String timezone;
 }

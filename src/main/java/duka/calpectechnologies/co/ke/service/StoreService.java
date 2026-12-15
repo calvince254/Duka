@@ -1,6 +1,8 @@
 package duka.calpectechnologies.co.ke.service;
 
 import duka.calpectechnologies.co.ke.dto.ProductImageResponse;
+import duka.calpectechnologies.co.ke.dto.StoreDirectoryProductDetailResponse;
+import duka.calpectechnologies.co.ke.dto.StoreDirectoryProductResponse;
 import duka.calpectechnologies.co.ke.dto.StoreInfoResponse;
 import duka.calpectechnologies.co.ke.dto.StoreProductDetailResponse;
 import duka.calpectechnologies.co.ke.dto.StoreProductResponse;
@@ -14,6 +16,7 @@ import duka.calpectechnologies.co.ke.repository.SaleRepository;
 import duka.calpectechnologies.co.ke.repository.TenantRepository;
 import duka.calpectechnologies.co.ke.repository.TenantSettingsRepository;
 import duka.calpectechnologies.co.ke.repository.UserRepository;
+import duka.calpectechnologies.co.ke.util.BusinessTypes;
 import duka.calpectechnologies.co.ke.util.ShopLocations;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
@@ -79,9 +82,7 @@ public class StoreService {
                 .toList();
         return StoreInfoResponse.builder()
                 .businessName(businessName(tenant, settings))
-                .slug(tenant.getStoreCode() != null && !tenant.getStoreCode().isBlank()
-                        ? tenant.getStoreCode()
-                        : storeTokenService.create(tenant.getId()))
+                .slug(publicSlug(tenant))
                 .currency(settings != null && settings.getCurrency() != null && !settings.getCurrency().isBlank()
                         ? settings.getCurrency() : "KES")
                 .address(settings == null ? null : blankToNull(settings.getBusinessAddress()))
@@ -94,8 +95,199 @@ public class StoreService {
                         tenant.getContactEmail()))
                 .avatarUrl(ownerAvatarUrl(tenant.getId()))
                 .categories(categories)
+                .businessTypes(settings == null ? List.of() : BusinessTypes.read(settings.getBusinessTypes()))
                 .productCount(families(online).size())
                 .build();
+    }
+
+    private String publicSlug(Tenant tenant) {
+        return tenant.getStoreCode() != null && !tenant.getStoreCode().isBlank()
+                ? tenant.getStoreCode()
+                : storeTokenService.create(tenant.getId());
+    }
+
+    /**
+     * Public product search across every active shop. Used by the directory's
+     * "Find a product" mode; each result carries its vendor so the card can
+     * link to that shop's product page and cart.
+     */
+    @Transactional(readOnly = true)
+    public List<StoreDirectoryProductResponse> searchDirectoryProducts(String search, String type) {
+        String term = search == null ? "" : search.trim().toLowerCase();
+        String typeFilter = type == null ? "" : type.trim();
+
+        Map<Long, Tenant> tenants = tenantRepository.findAll().stream()
+                .filter(Tenant::isActive)
+                .collect(Collectors.toMap(Tenant::getId, tenant -> tenant, (first, second) -> first));
+        Map<Long, TenantSettings> settingsByTenant = tenantSettingsRepository.findAll().stream()
+                .collect(Collectors.toMap(TenantSettings::getTenantId, settings -> settings,
+                        (first, second) -> first));
+        Map<Long, List<Product>> onlineByTenant = productRepository.findAllByActiveTrueAndOnlineTrue()
+                .stream()
+                .filter(product -> tenants.containsKey(product.getTenantId()))
+                .collect(Collectors.groupingBy(Product::getTenantId, LinkedHashMap::new, Collectors.toList()));
+
+        List<StoreDirectoryProductResponse> results = new ArrayList<>();
+        for (Map.Entry<Long, List<Product>> entry : onlineByTenant.entrySet()) {
+            Tenant tenant = tenants.get(entry.getKey());
+            TenantSettings settings = settingsByTenant.get(entry.getKey());
+            List<String> businessTypes = settings == null
+                    ? List.of() : BusinessTypes.read(settings.getBusinessTypes());
+            boolean typeMatch = typeFilter.isEmpty() || businessTypes.stream()
+                    .anyMatch(candidate -> candidate.equalsIgnoreCase(typeFilter));
+            if (!typeMatch) {
+                continue;
+            }
+            Map<Long, List<ProductImageResponse>> imagesByProduct = imagesFor(entry.getKey(), entry.getValue());
+            for (Family family : families(entry.getValue())) {
+                StoreProductResponse product = toStoreProduct(family, imagesByProduct);
+                if (!term.isEmpty() && !matchesTerm(product, term)) {
+                    continue;
+                }
+                results.add(StoreDirectoryProductResponse.builder()
+                        .businessName(businessName(tenant, settings))
+                        .slug(publicSlug(tenant))
+                        .businessTypes(businessTypes)
+                        .product(product)
+                        .build());
+            }
+        }
+
+        results.sort(Comparator
+                .comparing((StoreDirectoryProductResponse row) -> row.getProduct().getName(),
+                        String.CASE_INSENSITIVE_ORDER)
+                .thenComparing(StoreDirectoryProductResponse::getBusinessName, String.CASE_INSENSITIVE_ORDER));
+        return results.size() > 200 ? results.subList(0, 200) : results;
+    }
+
+    private static boolean matchesTerm(StoreProductResponse product, String term) {
+        List<String> haystack = new ArrayList<>();
+        haystack.add(product.getName());
+        haystack.add(product.getCategory());
+        haystack.add(product.getDescription());
+        product.getVariants().forEach(variant -> haystack.add(variant.getLabel()));
+        return haystack.stream()
+                .filter(value -> value != null && !value.isBlank())
+                .anyMatch(value -> value.toLowerCase().contains(term));
+    }
+
+    /**
+     * A product opened from the general directory: the item stays in the
+     * cross-shop context, and its suggestions are gathered from every active
+     * shop. Opening the vendor's own storefront happens only from its CTA.
+     */
+    @Transactional(readOnly = true)
+    public StoreDirectoryProductDetailResponse getDirectoryProduct(String slug, String productName) {
+        Tenant tenant = resolveTenant(slug);
+        TenantSettings settings = tenantSettingsRepository.findByTenantId(tenant.getId()).orElse(null);
+        List<Product> online = onlineProducts(tenant.getId());
+        Map<Long, List<ProductImageResponse>> imagesByProduct = imagesFor(tenant.getId(), online);
+        List<StoreProductResponse> all = families(online).stream()
+                .map(family -> toStoreProduct(family, imagesByProduct))
+                .toList();
+
+        StoreProductResponse current = findFamily(all, productName);
+        if (current == null) {
+            throw new ResourceNotFoundException("Store product", "name", productName);
+        }
+
+        List<String> businessTypes = settings == null
+                ? List.of() : BusinessTypes.read(settings.getBusinessTypes());
+        StoreDirectoryProductResponse product = StoreDirectoryProductResponse.builder()
+                .businessName(businessName(tenant, settings))
+                .slug(publicSlug(tenant))
+                .businessTypes(businessTypes)
+                .product(current)
+                .build();
+
+        String currentSlug = product.getSlug();
+        List<StoreDirectoryProductResponse> others = searchDirectoryProducts(null, null).stream()
+                .filter(row -> !(row.getSlug().equalsIgnoreCase(currentSlug)
+                        && row.getProduct().getId().equals(current.getId())))
+                .toList();
+        String category = current.getCategory();
+        List<StoreDirectoryProductResponse> related = others.stream()
+                .filter(row -> category != null && !category.isBlank()
+                        && category.equalsIgnoreCase(row.getProduct().getCategory()))
+                .limit(8)
+                .toList();
+        if (related.isEmpty()) {
+            related = others.stream().limit(8).toList();
+        }
+
+        return StoreDirectoryProductDetailResponse.builder()
+                .product(product)
+                .related(related)
+                .topSelling(directoryTopSelling(others))
+                .build();
+    }
+
+    /** Platform-wide popular items among these directory rows, ranked by units sold. */
+    private List<StoreDirectoryProductResponse> directoryTopSelling(
+            List<StoreDirectoryProductResponse> rows) {
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, String> familyByVariant = new HashMap<>();
+        Map<String, StoreDirectoryProductResponse> rowByFamily = new HashMap<>();
+        for (StoreDirectoryProductResponse row : rows) {
+            String key = row.getSlug() + ":" + row.getProduct().getId();
+            rowByFamily.put(key, row);
+            for (StoreVariantResponse variant : row.getProduct().getVariants()) {
+                familyByVariant.put(variant.getId(), key);
+            }
+        }
+        Map<String, Integer> soldByFamily = new HashMap<>();
+        List<Object[]> sold = saleRepository.findTopSellingProductsGlobal(
+                LocalDateTime.now().minusYears(10), PageRequest.of(0, 500));
+        for (Object[] entry : sold) {
+            Long productId = (Long) entry[0];
+            String key = productId == null ? null : familyByVariant.get(productId);
+            if (key == null) {
+                continue;
+            }
+            soldByFamily.merge(key, ((Number) entry[1]).intValue(), Integer::sum);
+        }
+        return soldByFamily.entrySet().stream()
+                .sorted(Map.Entry.<String, Integer>comparingByValue().reversed())
+                .limit(8)
+                .map(entry -> rowByFamily.get(entry.getKey()))
+                .filter(Objects::nonNull)
+                .toList();
+    }
+
+    private static StoreProductResponse findFamily(List<StoreProductResponse> products, String productName) {
+        if (productName == null || productName.isBlank()) {
+            return null;
+        }
+        String wanted = productSlug(productName);
+        StoreProductResponse byName = products.stream()
+                .filter(product -> productSlug(product.getName()).equals(wanted))
+                .findFirst()
+                .orElse(null);
+        if (byName != null) {
+            return byName;
+        }
+        // Old numeric links keep working.
+        if (productName.matches("\\d+")) {
+            Long id = Long.valueOf(productName);
+            return products.stream()
+                    .filter(product -> product.getId().equals(id))
+                    .findFirst()
+                    .orElse(null);
+        }
+        return null;
+    }
+
+    /** Same URL-safe spelling the storefront uses for product links. */
+    private static String productSlug(String name) {
+        String normalized = java.text.Normalizer.normalize(name == null ? "" : name,
+                        java.text.Normalizer.Form.NFKD)
+                .replaceAll("\\p{M}", "")
+                .toLowerCase()
+                .replaceAll("[^a-z0-9]+", "-")
+                .replaceAll("^-+|-+$", "");
+        return normalized.isEmpty() ? "product" : normalized;
     }
 
     @Transactional(readOnly = true)

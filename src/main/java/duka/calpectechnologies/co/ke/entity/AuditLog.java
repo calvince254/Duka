@@ -48,6 +48,15 @@ public class AuditLog {
     @Column(name = "entity_id")
     private Long entityId;
 
+    @Column(name = "entity_label", length = 200)
+    private String entityLabel;
+
+    @Column(length = 120)
+    private String device;
+
+    @Column(length = 120)
+    private String location;
+
     @Column(length = 300)
     private String summary;
 

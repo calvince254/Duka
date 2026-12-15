@@ -19,6 +19,7 @@ import duka.calpectechnologies.co.ke.repository.UserRepository;
 import duka.calpectechnologies.co.ke.repository.UserRoleRepository;
 import duka.calpectechnologies.co.ke.security.JwtTokenProvider;
 import duka.calpectechnologies.co.ke.security.TenantContext;
+import duka.calpectechnologies.co.ke.util.SessionClientInfo;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Value;
@@ -27,6 +28,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
+import java.time.ZoneId;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
@@ -59,29 +61,41 @@ public class AuthService {
      * everything else falls through to tenant users.
      */
     @Transactional
-    public LoginResponse login(LoginRequest request, String ip) {
+    public LoginResponse login(LoginRequest request, String ip, String userAgent) {
+        String device = SessionClientInfo.deviceLabel(request.getDevice(), userAgent);
+        String location = SessionClientInfo.location(request.getTimezone());
         PlatformAdmin admin = platformAdminRepository.findByEmail(request.getEmail()).orElse(null);
         if (admin != null) {
             if (!passwordEncoder.matches(request.getPassword(), admin.getPasswordHash())) {
                 auditLogService.recordLogin(true, false, null, admin.getId(), admin.getName(),
-                        admin.getEmail(), "PLATFORM_ADMIN", "Incorrect password", ip);
+                        admin.getEmail(), "PLATFORM_ADMIN", "Incorrect password", ip, device, location);
                 throw new UnauthorizedException("Invalid email or password");
             }
 
             if (admin.getCurrentSessionId() != null && !Boolean.TRUE.equals(request.getForceLogin())) {
-                throw new SessionConflictException(
-                        "This account is already signed in on another device or browser.");
+                throw sessionConflict(request,
+                        admin.getCurrentSessionClientId(),
+                        admin.getCurrentSessionDevice(),
+                        admin.getCurrentSessionLocation(),
+                        admin.getCurrentSessionStartedAt(),
+                        admin.getCurrentSessionLastSeenAt());
             }
 
             String sessionId = UUID.randomUUID().toString();
+            LocalDateTime now = LocalDateTime.now();
             admin.setCurrentSessionId(sessionId);
+            admin.setCurrentSessionClientId(SessionClientInfo.cleanClientId(request.getClientId()));
+            admin.setCurrentSessionDevice(device);
+            admin.setCurrentSessionLocation(location);
+            admin.setCurrentSessionStartedAt(now);
+            admin.setCurrentSessionLastSeenAt(now);
             platformAdminRepository.save(admin);
 
             Set<String> permissions = permissionService.getPlatformAdminPermissions(admin.getId());
             String token = jwtTokenProvider.generatePlatformToken(
                     admin.getId(), sessionId, permissions, List.of("PLATFORM_ADMIN"));
             auditLogService.recordLogin(true, true, null, admin.getId(), admin.getName(),
-                    admin.getEmail(), "PLATFORM_ADMIN", null, ip);
+                    admin.getEmail(), "PLATFORM_ADMIN", null, ip, device, location);
 
             return LoginResponse.builder()
                     .authType("PLATFORM")
@@ -99,7 +113,7 @@ public class AuthService {
         User user = userRepository.findByEmail(request.getEmail()).orElse(null);
         if (user == null) {
             auditLogService.recordLogin(false, false, null, null, null,
-                    request.getEmail(), null, "No active account with this email", ip);
+                    request.getEmail(), null, "No active account with this email", ip, device, location);
             throw new UnauthorizedException("Invalid email or password");
         }
 
@@ -107,7 +121,7 @@ public class AuthService {
 
         if (!passwordEncoder.matches(request.getPassword(), user.getPasswordHash())) {
             auditLogService.recordLogin(false, false, user.getTenantId(), user.getId(), user.getName(),
-                    user.getEmail(), role, "Incorrect password", ip);
+                    user.getEmail(), role, "Incorrect password", ip, device, location);
             throw new UnauthorizedException("Invalid email or password");
         }
 
@@ -115,29 +129,39 @@ public class AuthService {
         // message can't be used to probe which accounts exist.
         if (!Boolean.TRUE.equals(user.getActive())) {
             auditLogService.recordLogin(false, false, user.getTenantId(), user.getId(), user.getName(),
-                    user.getEmail(), role, "Account deactivated", ip);
+                    user.getEmail(), role, "Account deactivated", ip, device, location);
             throw new ForbiddenException(
                     "This account has been deactivated. Contact your business owner to reactivate it.");
         }
 
         if (Boolean.FALSE.equals(user.getEmailVerified())) {
             auditLogService.recordLogin(false, false, user.getTenantId(), user.getId(), user.getName(),
-                    user.getEmail(), role, "Email not verified", ip);
+                    user.getEmail(), role, "Email not verified", ip, device, location);
             throw new EmailNotVerifiedException(
                     "Please verify your email address before signing in. "
                             + "Check your inbox for the activation link, or request a new one.",
                     user.getEmail());
         }
 
-        requireActiveTenant(user, role, ip);
+        requireActiveTenant(user, role, ip, device, location);
 
         if (user.getCurrentSessionId() != null && !Boolean.TRUE.equals(request.getForceLogin())) {
-            throw new SessionConflictException(
-                    "This account is already signed in on another device or browser.");
+            throw sessionConflict(request,
+                    user.getCurrentSessionClientId(),
+                    user.getCurrentSessionDevice(),
+                    user.getCurrentSessionLocation(),
+                    user.getCurrentSessionStartedAt(),
+                    user.getCurrentSessionLastSeenAt());
         }
 
         String sessionId = UUID.randomUUID().toString();
+        LocalDateTime now = LocalDateTime.now();
         user.setCurrentSessionId(sessionId);
+        user.setCurrentSessionClientId(SessionClientInfo.cleanClientId(request.getClientId()));
+        user.setCurrentSessionDevice(device);
+        user.setCurrentSessionLocation(location);
+        user.setCurrentSessionStartedAt(now);
+        user.setCurrentSessionLastSeenAt(now);
         userRepository.save(user);
 
         Set<String> permissions = permissionService.getUserPermissions(user.getId(), user.getTenantId());
@@ -150,7 +174,7 @@ public class AuthService {
                 List.of(role)
         );
         auditLogService.recordLogin(false, true, user.getTenantId(), user.getId(), user.getName(),
-                user.getEmail(), role, null, ip);
+                user.getEmail(), role, null, ip, device, location);
 
         return LoginResponse.builder()
                 .authType("TENANT")
@@ -174,6 +198,52 @@ public class AuthService {
                 .build();
     }
 
+    private SessionConflictException sessionConflict(
+            LoginRequest request,
+            String activeClientId,
+            String activeDevice,
+            String activeLocation,
+            LocalDateTime startedAt,
+            LocalDateTime lastSeenAt) {
+        String requestClientId = SessionClientInfo.cleanClientId(request.getClientId());
+        boolean sameClient = requestClientId != null && requestClientId.equals(activeClientId);
+        LocalDateTime lastActive = lastSeenAt != null ? lastSeenAt : startedAt;
+        ActiveSessionInfo info = new ActiveSessionInfo(
+                sameClient,
+                activeDevice != null ? activeDevice : "Another device or browser",
+                activeLocation,
+                toEpochMillis(startedAt),
+                toEpochMillis(lastActive));
+        String message = sameClient
+                ? "This account is already signed in on this browser or device."
+                : "This account is already signed in on another device or browser.";
+        return new SessionConflictException(message, info);
+    }
+
+    private Long toEpochMillis(LocalDateTime time) {
+        return time == null
+                ? null
+                : time.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
+    }
+
+    private void clearSession(User user) {
+        user.setCurrentSessionId(null);
+        user.setCurrentSessionClientId(null);
+        user.setCurrentSessionDevice(null);
+        user.setCurrentSessionLocation(null);
+        user.setCurrentSessionStartedAt(null);
+        user.setCurrentSessionLastSeenAt(null);
+    }
+
+    private void clearSession(PlatformAdmin admin) {
+        admin.setCurrentSessionId(null);
+        admin.setCurrentSessionClientId(null);
+        admin.setCurrentSessionDevice(null);
+        admin.setCurrentSessionLocation(null);
+        admin.setCurrentSessionStartedAt(null);
+        admin.setCurrentSessionLastSeenAt(null);
+    }
+
     private boolean isOwner(User user) {
         return roleRepository.findOwnerRole(user.getTenantId())
                 .map(ownerRole -> userRoleRepository.existsByUserIdAndRoleId(user.getId(), ownerRole.getId()))
@@ -184,11 +254,12 @@ public class AuthService {
      * A deactivated shop keeps its data but nobody may sign in or keep working
      * until the platform reactivates it.
      */
-    private Tenant requireActiveTenant(User user, String role, String ip) {
+    private Tenant requireActiveTenant(User user, String role, String ip,
+                                       String device, String location) {
         Tenant tenant = tenantRepository.findById(user.getTenantId()).orElse(null);
         if (tenant == null || !tenant.isActive()) {
             auditLogService.recordLogin(false, false, user.getTenantId(), user.getId(),
-                    user.getName(), user.getEmail(), role, "Shop deactivated", ip);
+                    user.getName(), user.getEmail(), role, "Shop deactivated", ip, device, location);
             throw new TenantInactiveException(platformSettingsService.deactivationMessage());
         }
         return tenant;
@@ -386,14 +457,14 @@ public class AuthService {
         if (jwtTokenProvider.isPlatformToken(token)) {
             platformAdminRepository.findById(principalId).ifPresent(admin -> {
                 if (sessionId != null && sessionId.equals(admin.getCurrentSessionId())) {
-                    admin.setCurrentSessionId(null);
+                    clearSession(admin);
                     platformAdminRepository.save(admin);
                 }
             });
         } else if (jwtTokenProvider.isTenantToken(token)) {
             userRepository.findById(principalId).ifPresent(user -> {
                 if (sessionId != null && sessionId.equals(user.getCurrentSessionId())) {
-                    user.setCurrentSessionId(null);
+                    clearSession(user);
                     userRepository.save(user);
                 }
             });

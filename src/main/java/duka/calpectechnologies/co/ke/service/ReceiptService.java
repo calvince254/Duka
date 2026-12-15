@@ -16,7 +16,10 @@ import org.springframework.stereotype.Service;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.time.format.DateTimeFormatter;
+import java.util.List;
+import java.util.Locale;
 
 @Service
 public class ReceiptService {
@@ -26,8 +29,9 @@ public class ReceiptService {
     private final TenantSettingsRepository tenantSettingsRepository;
     
     private static final float RECEIPT_WIDTH = 226f; // 80mm in points (approximately)
-    private static final float MARGIN = 10f;
-    private static final float LINE_HEIGHT = 12f;
+    private static final float MARGIN = 14f;
+    private static final float CONTENT_WIDTH = RECEIPT_WIDTH - (MARGIN * 2);
+    private static final float ITEM_BLOCK_HEIGHT = 32f;
     
     public ReceiptService(SaleService saleService,
                           EmailService emailService,
@@ -45,97 +49,147 @@ public class ReceiptService {
         SaleResponse sale = saleService.getSaleById(saleId);
         TenantSettings settings = tenantSettingsRepository.findByTenantId(tenantId)
                 .orElse(TenantSettings.builder().tenantId(tenantId).build());
-        
+
+        PDType1Font regular = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
+        PDType1Font bold = new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD);
+        PDType1Font italic = new PDType1Font(Standard14Fonts.FontName.HELVETICA_OBLIQUE);
+
+        List<duka.calpectechnologies.co.ke.dto.SaleLineItemResponse> lineItems =
+                sale.getLineItems() != null ? sale.getLineItems() : List.of();
+        boolean hasCustomer = hasText(sale.getCustomerName());
+        boolean hasDiscount = sale.getDiscount() != null && sale.getDiscount().signum() > 0;
+        boolean hasFooter = hasText(settings.getReceiptFooter());
+        boolean hasTaxId = hasText(settings.getTaxId());
+        String currency = hasText(settings.getCurrency()) ? settings.getCurrency() : "KES";
+
+        float contentHeight = 12f;
+        if (hasText(settings.getBusinessName())) contentHeight += 21f;
+        if (hasText(settings.getBusinessAddress())) contentHeight += 13f;
+        if (hasText(settings.getBusinessPhone())) contentHeight += 13f;
+        if (hasText(settings.getReceiptHeader())) contentHeight += 15f;
+        contentHeight += 22f;
+        contentHeight += (2 + (hasCustomer ? 1 : 0)) * 15f + 20f;
+        contentHeight += 16f;
+        contentHeight += lineItems.size() * ITEM_BLOCK_HEIGHT + 18f;
+        contentHeight += (2 + (hasDiscount ? 1 : 0)) * 14f + 6f + 20f + 10f + 16f + 16f + 16f;
+        if (hasFooter) contentHeight += 12f;
+        if (hasTaxId) contentHeight += 11f;
+        float pageHeight = MARGIN + contentHeight + MARGIN + 6f;
+
         try (PDDocument document = new PDDocument()) {
-            // Calculate height based on content
-            boolean hasDiscount = sale.getDiscount() != null && sale.getDiscount().signum() > 0;
-            int lineCount = 15 + sale.getLineItems().size() * 2 + (hasDiscount ? 1 : 0);
-            float pageHeight = lineCount * LINE_HEIGHT + 100;
-            
             PDPage page = new PDPage(new PDRectangle(RECEIPT_WIDTH, pageHeight));
             document.addPage(page);
-            
-            try (PDPageContentStream contentStream = new PDPageContentStream(document, page)) {
-                float y = pageHeight - MARGIN;
-                
+
+            try (PDPageContentStream stream = new PDPageContentStream(document, page)) {
+                float rightEdge = RECEIPT_WIDTH - MARGIN;
+                float y = pageHeight - MARGIN - 12f;
+
                 // Header
-                if (settings.getBusinessName() != null) {
-                    y = drawCenteredText(contentStream, settings.getBusinessName(), y, 12);
+                if (hasText(settings.getBusinessName())) {
+                    drawCenteredText(stream, settings.getBusinessName(), y, 15f, bold);
+                    y -= 21f;
                 }
-                if (settings.getBusinessAddress() != null) {
-                    y = drawCenteredText(contentStream, settings.getBusinessAddress(), y, 8);
+                if (hasText(settings.getBusinessAddress())) {
+                    drawCenteredText(stream, settings.getBusinessAddress(), y, 8.5f, regular);
+                    y -= 13f;
                 }
-                if (settings.getBusinessPhone() != null) {
-                    y = drawCenteredText(contentStream, "Tel: " + settings.getBusinessPhone(), y, 8);
+                if (hasText(settings.getBusinessPhone())) {
+                    drawCenteredText(stream, "Tel: " + settings.getBusinessPhone(), y, 8.5f, regular);
+                    y -= 13f;
                 }
-                if (settings.getReceiptHeader() != null) {
-                    y = drawCenteredText(contentStream, settings.getReceiptHeader(), y, 8);
+                if (hasText(settings.getReceiptHeader())) {
+                    drawCenteredText(stream, settings.getReceiptHeader(), y, 9f, italic);
+                    y -= 15f;
                 }
-                
-                y -= LINE_HEIGHT;
-                y = drawDashedLine(contentStream, y);
-                
+
+                y -= 6f;
+                drawDashedRule(stream, y);
+                y -= 16f;
+
                 // Receipt info
-                y = drawText(contentStream, "Receipt: " + sale.getReceiptNumber(), MARGIN, y, 8);
-                y = drawText(contentStream, "Date: " + sale.getSaleTime().format(DateTimeFormatter.ofPattern("dd/MM/yyyy HH:mm")), MARGIN, y, 8);
-                if (sale.getCustomerName() != null) {
-                    y = drawText(contentStream, "Customer: " + sale.getCustomerName(), MARGIN, y, 8);
+                drawInfoRow(stream, "RECEIPT", sale.getReceiptNumber(), y, regular, bold, rightEdge);
+                y -= 15f;
+                String formattedDate = sale.getSaleTime()
+                        .format(DateTimeFormatter.ofPattern("dd MMM yyyy · HH:mm", Locale.ENGLISH));
+                drawInfoRow(stream, "DATE", formattedDate, y, regular, bold, rightEdge);
+                y -= 15f;
+                if (hasCustomer) {
+                    drawInfoRow(stream, "CUSTOMER", sale.getCustomerName(), y, regular, bold, rightEdge);
+                    y -= 15f;
                 }
-                
-                y -= LINE_HEIGHT / 2;
-                y = drawDashedLine(contentStream, y);
-                
+
+                y -= 4f;
+                drawDashedRule(stream, y);
+                y -= 16f;
+
                 // Items header
-                y = drawText(contentStream, "Item", MARGIN, y, 8);
-                drawText(contentStream, "Amt", RECEIPT_WIDTH - MARGIN - 40, y + LINE_HEIGHT, 8);
-                y -= LINE_HEIGHT / 2;
-                
+                drawSpacedText(stream, "ITEM", MARGIN, y, 7f, bold, 0.7f);
+                drawRightAlignedSpacedText(stream, "AMOUNT (" + currency + ")", rightEdge, y, 7f, bold, 0.7f);
+                y -= 16f;
+
                 // Line items
-                for (var item : sale.getLineItems()) {
-                    y = drawText(contentStream, item.getProductName(), MARGIN, y, 8);
-                    String qtyPrice = item.getQuantity() + " x " + formatCurrency(item.getUnitPrice(), settings.getCurrency());
-                    y = drawText(contentStream, qtyPrice, MARGIN + 10, y, 7);
-                    drawText(contentStream, formatCurrency(item.getSubtotal(), settings.getCurrency()), RECEIPT_WIDTH - MARGIN - 40, y + LINE_HEIGHT, 8);
+                for (var item : lineItems) {
+                    String amountText = formatAmount(item.getSubtotal());
+                    float amountWidth = textWidth(amountText, 9.5f, bold);
+                    float nameMaxWidth = Math.max(40f, CONTENT_WIDTH - amountWidth - 8f);
+                    drawText(stream, fitText(item.getProductName(), nameMaxWidth, 9.5f, bold), MARGIN, y, 9.5f, bold);
+                    drawRightAlignedText(stream, amountText, rightEdge, y, 9.5f, bold);
+                    y -= 12f;
+                    String qtyLine = (item.getQuantity() != null ? item.getQuantity() : 0)
+                            + " × " + formatAmount(item.getUnitPrice());
+                    drawText(stream, qtyLine, MARGIN + 8f, y, 8f, regular);
+                    y -= 20f;
                 }
-                
-                y -= LINE_HEIGHT / 2;
-                y = drawDashedLine(contentStream, y);
-                
-                // Totals
-                y = drawText(contentStream, "Subtotal:", MARGIN, y, 8);
-                drawText(contentStream, formatCurrency(sale.getSubtotal(), settings.getCurrency()), RECEIPT_WIDTH - MARGIN - 40, y + LINE_HEIGHT, 8);
-                
-                y = drawText(contentStream, "Tax:", MARGIN, y, 8);
-                drawText(contentStream, formatCurrency(sale.getTaxAmount(), settings.getCurrency()), RECEIPT_WIDTH - MARGIN - 40, y + LINE_HEIGHT, 8);
-                
+
+                y -= 2f;
+                drawDashedRule(stream, y);
+                y -= 16f;
+
+                // Summary
+                int itemCount = lineItems.stream()
+                        .mapToInt(item -> item.getQuantity() != null ? item.getQuantity() : 0)
+                        .sum();
+                drawSummaryRow(stream, "Items", String.valueOf(itemCount), y, regular, rightEdge);
+                y -= 14f;
+                drawSummaryRow(stream, "Subtotal", formatAmount(sale.getSubtotal()), y, regular, rightEdge);
+                y -= 14f;
                 if (hasDiscount) {
-                    y = drawText(contentStream, "Discount:", MARGIN, y, 8);
-                    drawText(contentStream, "-" + formatCurrency(sale.getDiscount(), settings.getCurrency()), RECEIPT_WIDTH - MARGIN - 40, y + LINE_HEIGHT, 8);
+                    drawSummaryRow(stream, "Discount", "-" + formatAmount(sale.getDiscount()), y, regular, rightEdge);
+                    y -= 14f;
                 }
-                
-                y = drawText(contentStream, "TOTAL:", MARGIN, y, 10);
-                drawText(contentStream, formatCurrency(sale.getTotalAmount(), settings.getCurrency()), RECEIPT_WIDTH - MARGIN - 40, y + LINE_HEIGHT, 10);
-                
-                y -= LINE_HEIGHT / 2;
-                y = drawText(contentStream, "Payment: " + sale.getPaymentMethod(), MARGIN, y, 8);
-                
-                y -= LINE_HEIGHT;
-                y = drawDashedLine(contentStream, y);
-                
+                drawSummaryRow(stream, vatLabel(settings), formatAmount(sale.getTaxAmount()), y, regular, rightEdge);
+                y -= 20f;
+
+                drawThickRule(stream, y);
+                y -= 20f;
+                drawText(stream, "TOTAL", MARGIN, y, 13f, bold);
+                drawRightAlignedText(stream, formatMoney(sale.getTotalAmount(), currency), rightEdge, y, 13f, bold);
+                y -= 10f;
+                drawThickRule(stream, y);
+                y -= 16f;
+
+                drawText(stream, "Paid by", MARGIN, y, 9f, regular);
+                String payment = hasText(sale.getPaymentMethod()) ? sale.getPaymentMethod() : "-";
+                drawRightAlignedText(stream, payment, rightEdge, y, 9f, regular);
+                y -= 16f;
+
+                drawDashedRule(stream, y);
+                y -= 16f;
+
                 // Footer
-                if (settings.getReceiptFooter() != null) {
-                    y = drawCenteredText(contentStream, settings.getReceiptFooter(), y, 8);
+                if (hasFooter) {
+                    drawCenteredText(stream, settings.getReceiptFooter(), y, 8.5f, regular);
+                    y -= 12f;
                 }
-                y = drawCenteredText(contentStream, "Thank you for your purchase!", y, 8);
-                if (settings.getTaxId() != null) {
-                    y = drawCenteredText(contentStream, "Tax ID: " + settings.getTaxId(), y, 7);
+                if (hasTaxId) {
+                    drawCenteredText(stream, "Tax ID: " + settings.getTaxId(), y, 7.5f, regular);
                 }
             }
-            
+
             ByteArrayOutputStream baos = new ByteArrayOutputStream();
             document.save(baos);
             return baos.toByteArray();
-            
+
         } catch (IOException e) {
             throw new RuntimeException("Failed to generate receipt PDF", e);
         }
@@ -235,31 +289,117 @@ public class ReceiptService {
     }
     
     // PDF Helper methods
-    private float drawText(PDPageContentStream stream, String text, float x, float y, float fontSize) throws IOException {
+    private void drawText(PDPageContentStream stream, String text, float x, float y, float fontSize, PDType1Font font) throws IOException {
         stream.beginText();
-        stream.setFont(new PDType1Font(Standard14Fonts.FontName.HELVETICA), fontSize);
+        stream.setFont(font, fontSize);
         stream.newLineAtOffset(x, y);
         stream.showText(text != null ? text : "");
         stream.endText();
-        return y - LINE_HEIGHT;
     }
-    
-    private float drawCenteredText(PDPageContentStream stream, String text, float y, float fontSize) throws IOException {
-        if (text == null) return y;
-        PDType1Font font = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
-        float textWidth = font.getStringWidth(text) / 1000 * fontSize;
-        float x = (RECEIPT_WIDTH - textWidth) / 2;
-        return drawText(stream, text, x, y, fontSize);
+
+    private float textWidth(String text, float fontSize, PDType1Font font) throws IOException {
+        if (text == null || text.isEmpty()) return 0f;
+        return font.getStringWidth(text) / 1000f * fontSize;
     }
-    
-    private float drawDashedLine(PDPageContentStream stream, float y) throws IOException {
-        stream.setLineDashPattern(new float[]{3}, 0);
+
+    private void drawCenteredText(PDPageContentStream stream, String text, float y, float fontSize, PDType1Font font) throws IOException {
+        if (text == null) return;
+        drawText(stream, text, (RECEIPT_WIDTH - textWidth(text, fontSize, font)) / 2f, y, fontSize, font);
+    }
+
+    private void drawRightAlignedText(PDPageContentStream stream, String text, float rightX, float y, float fontSize, PDType1Font font) throws IOException {
+        if (text == null) return;
+        drawText(stream, text, rightX - textWidth(text, fontSize, font), y, fontSize, font);
+    }
+
+    private void drawSpacedText(PDPageContentStream stream, String text, float x, float y, float fontSize, PDType1Font font, float tracking) throws IOException {
+        if (text == null || text.isEmpty()) return;
+        float cursor = x;
+        for (int i = 0; i < text.length(); i++) {
+            String ch = String.valueOf(text.charAt(i));
+            drawText(stream, ch, cursor, y, fontSize, font);
+            cursor += textWidth(ch, fontSize, font) + tracking;
+        }
+    }
+
+    private void drawRightAlignedSpacedText(PDPageContentStream stream, String text, float rightX, float y, float fontSize, PDType1Font font, float tracking) throws IOException {
+        if (text == null || text.isEmpty()) return;
+        float width = spacedTextWidth(text, fontSize, font, tracking);
+        drawSpacedText(stream, text, rightX - width, y, fontSize, font, tracking);
+    }
+
+    private float spacedTextWidth(String text, float fontSize, PDType1Font font, float tracking) throws IOException {
+        if (text == null || text.isEmpty()) return 0f;
+        float total = 0f;
+        for (int i = 0; i < text.length(); i++) {
+            total += textWidth(String.valueOf(text.charAt(i)), fontSize, font) + tracking;
+        }
+        return total - tracking;
+    }
+
+    private void drawInfoRow(PDPageContentStream stream, String label, String value, float y, PDType1Font regular, PDType1Font bold, float rightEdge) throws IOException {
+        drawSpacedText(stream, label, MARGIN, y, 7f, bold, 0.7f);
+        drawRightAlignedText(stream, value != null ? value : "", rightEdge, y, 8.5f, bold);
+    }
+
+    private void drawSummaryRow(PDPageContentStream stream, String label, String value, float y, PDType1Font regular, float rightEdge) throws IOException {
+        drawText(stream, label, MARGIN, y, 9f, regular);
+        drawRightAlignedText(stream, value, rightEdge, y, 9f, regular);
+    }
+
+    private void drawDashedRule(PDPageContentStream stream, float y) throws IOException {
+        stream.setLineWidth(0.6f);
+        stream.setLineDashPattern(new float[]{2.5f, 2.5f}, 0f);
         stream.moveTo(MARGIN, y);
         stream.lineTo(RECEIPT_WIDTH - MARGIN, y);
         stream.stroke();
-        return y - LINE_HEIGHT;
+        stream.setLineDashPattern(new float[]{}, 0f);
     }
-    
+
+    private void drawThickRule(PDPageContentStream stream, float y) throws IOException {
+        stream.setLineWidth(1.1f);
+        stream.setLineDashPattern(new float[]{}, 0f);
+        stream.moveTo(MARGIN, y);
+        stream.lineTo(RECEIPT_WIDTH - MARGIN, y);
+        stream.stroke();
+    }
+
+    private String fitText(String text, float maxWidth, float fontSize, PDType1Font font) throws IOException {
+        if (text == null) return "";
+        if (textWidth(text, fontSize, font) <= maxWidth) return text;
+        String suffix = "..";
+        String fitted = text;
+        while (!fitted.isEmpty() && textWidth(fitted + suffix, fontSize, font) > maxWidth) {
+            fitted = fitted.substring(0, fitted.length() - 1);
+        }
+        return fitted + suffix;
+    }
+
+    private String vatLabel(TenantSettings settings) {
+        BigDecimal rate = settings.getTaxRate();
+        if (rate == null || rate.signum() <= 0) {
+            return "Tax";
+        }
+        BigDecimal percentage = rate.compareTo(BigDecimal.ONE) <= 0
+                ? rate.multiply(BigDecimal.valueOf(100))
+                : rate;
+        return "VAT " + percentage.stripTrailingZeros().toPlainString() + "% incl.";
+    }
+
+    private boolean hasText(String value) {
+        return value != null && !value.trim().isEmpty();
+    }
+
+    private String formatAmount(BigDecimal amount) {
+        BigDecimal value = amount == null ? BigDecimal.ZERO : amount;
+        return String.format(Locale.US, "%,.2f", value.setScale(2, RoundingMode.HALF_UP));
+    }
+
+    private String formatMoney(BigDecimal amount, String currency) {
+        String code = hasText(currency) ? currency : "KES";
+        return code + " " + formatAmount(amount);
+    }
+
     // Text formatting helpers
     private String formatCurrency(BigDecimal amount, String currency) {
         if (amount == null) return "0.00";

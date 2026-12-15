@@ -32,6 +32,21 @@ public class PlatformAdmin {
     @Column(name = "current_session_id", length = 64)
     private String currentSessionId;
 
+    @Column(name = "current_session_client_id", length = 64)
+    private String currentSessionClientId;
+
+    @Column(name = "current_session_device", length = 120)
+    private String currentSessionDevice;
+
+    @Column(name = "current_session_location", length = 120)
+    private String currentSessionLocation;
+
+    @Column(name = "current_session_started_at")
+    private LocalDateTime currentSessionStartedAt;
+
+    @Column(name = "current_session_last_seen_at")
+    private LocalDateTime currentSessionLastSeenAt;
+
     @Column(name = "reset_token", length = 64)
     private String resetToken;
 

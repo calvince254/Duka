@@ -67,6 +67,7 @@ public class JwtAuthenticationFilter extends OncePerRequestFilter {
                         "{\"error\": \"This account was signed in on another device\", \"code\": \"SESSION_ENDED\"}");
                 return;
             }
+            sessionService.touchSession(isPlatformToken, userId, sessionId);
 
             // Check must_change_password enforcement for tenant tokens
             if (isTenantToken) {

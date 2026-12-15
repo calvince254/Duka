@@ -67,6 +67,7 @@ public class GlobalExceptionHandler {
         response.put("status", HttpStatus.CONFLICT.value());
         response.put("code", ex.getCode());
         response.put("message", ex.getMessage());
+        response.put("session", ex.getSession());
         response.put("timestamp", LocalDateTime.now());
         return ResponseEntity.status(HttpStatus.CONFLICT).body(response);
     }

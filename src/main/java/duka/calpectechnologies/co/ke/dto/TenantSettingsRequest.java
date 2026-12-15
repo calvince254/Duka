@@ -32,6 +32,9 @@ public class TenantSettingsRequest {
     private String businessAddress;
     
     private java.util.List<duka.calpectechnologies.co.ke.dto.ShopLocation> businessLocations;
+
+    @Size(max = 5, message = "Choose at most 5 shop types")
+    private java.util.List<String> businessTypes;
     
     @Size(max = 100, message = "Tax ID must be at most 100 characters")
     private String taxId;
@@ -125,6 +128,14 @@ public class TenantSettingsRequest {
     
     public void setBusinessLocations(java.util.List<duka.calpectechnologies.co.ke.dto.ShopLocation> businessLocations) {
         this.businessLocations = businessLocations;
+    }
+
+    public java.util.List<String> getBusinessTypes() {
+        return businessTypes;
+    }
+
+    public void setBusinessTypes(java.util.List<String> businessTypes) {
+        this.businessTypes = businessTypes;
     }
     
     public String getTaxId() {

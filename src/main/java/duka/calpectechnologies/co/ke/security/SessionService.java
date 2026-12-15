@@ -4,6 +4,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 
+import java.time.LocalDateTime;
 import java.util.List;
 
 /**
@@ -36,5 +37,22 @@ public class SessionService {
             return tokenSessionId == null;
         }
         return activeSessionId.equals(tokenSessionId);
+    }
+
+    /**
+     * Refreshes the "last active" timestamp for the live session, at most
+     * once a minute so ordinary requests stay write-free.
+     */
+    public void touchSession(boolean platform, Long principalId, String sessionId) {
+        if (sessionId == null) {
+            return;
+        }
+        String table = platform ? "platform_admins" : "users";
+        LocalDateTime now = LocalDateTime.now();
+        jdbcTemplate.update(
+                "UPDATE " + table + " SET current_session_last_seen_at = ? "
+                        + "WHERE id = ? AND current_session_id = ? "
+                        + "AND (current_session_last_seen_at IS NULL OR current_session_last_seen_at < ?)",
+                now, principalId, sessionId, now.minusSeconds(60));
     }
 }

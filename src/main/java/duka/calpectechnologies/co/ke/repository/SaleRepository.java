@@ -76,6 +76,14 @@ public interface SaleRepository extends JpaRepository<Sale, Long> {
            "ORDER BY SUM(li.quantity) DESC")
     List<Object[]> findTopSellingProducts(@Param("tenantId") Long tenantId, @Param("since") LocalDateTime since, Pageable pageable);
 
+    /** Platform-wide units sold per product, used by the public shop directory. */
+    @Query("SELECT li.productId, SUM(li.quantity) " +
+           "FROM SaleLineItem li " +
+           "WHERE li.sale.status = 'COMPLETED' AND li.sale.createdAt >= :since " +
+           "GROUP BY li.productId " +
+           "ORDER BY SUM(li.quantity) DESC")
+    List<Object[]> findTopSellingProductsGlobal(@Param("since") LocalDateTime since, Pageable pageable);
+
     // ---- Reports ----
 
     @Query("SELECT FUNCTION('DATE', s.createdAt), SUM(s.total), COUNT(s) " +

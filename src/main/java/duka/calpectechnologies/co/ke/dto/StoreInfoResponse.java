@@ -22,5 +22,6 @@ public class StoreInfoResponse {
     private String email;
     private String avatarUrl;
     private List<String> categories;
+    private List<String> businessTypes;
     private int productCount;
 }

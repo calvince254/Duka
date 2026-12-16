@@ -151,7 +151,11 @@ public class DataSeeder implements CommandLineRunner {
             Permission.builder().key("platform:roles:delete").module("roles").scope(PermissionScope.PLATFORM).description("Delete platform roles").displayOrder(4).build(),
             Permission.builder().key("platform:admins:view").module("admins").scope(PermissionScope.PLATFORM).description("View platform admins").displayOrder(1).build(),
             Permission.builder().key("platform:admins:create").module("admins").scope(PermissionScope.PLATFORM).description("Add platform admins").displayOrder(2).build(),
-            Permission.builder().key("platform:admins:edit").module("admins").scope(PermissionScope.PLATFORM).description("Change platform admin roles").displayOrder(3).build()
+            Permission.builder().key("platform:admins:edit").module("admins").scope(PermissionScope.PLATFORM).description("Change platform admin roles").displayOrder(3).build(),
+
+            // AI configuration permissions (platform console only)
+            Permission.builder().key("platform:ai:view").module("ai").scope(PermissionScope.PLATFORM).description("View AI model configurations").displayOrder(1).build(),
+            Permission.builder().key("platform:ai:manage").module("ai").scope(PermissionScope.PLATFORM).description("Add, edit, test and activate AI models").displayOrder(2).build()
         );
 
         // Add permissions introduced after the first install without touching existing rows.

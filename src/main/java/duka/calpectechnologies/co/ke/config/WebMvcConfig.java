@@ -36,6 +36,7 @@ public class WebMvcConfig implements WebMvcConfigurer {
                         "/api/auth/**",
                         "/api/platform/**",
                         "/api/store/**",
+                        "/api/assistant/**",
                         "/api/tenant-subscription/**");
     }
 }

@@ -83,9 +83,10 @@ public class QrCodeController {
                             "No stock on hand to label for " + product.getName());
                 }
                 int copies = Math.min(Math.min(Math.max(count, 1), available), 1000);
+                BigDecimal labelPrice = price != null ? price : product.getPrice();
                 List<ProductLabel> pdfLabels = new ArrayList<>(copies);
                 for (int i = 0; i < copies; i++) {
-                    pdfLabels.add(toLabel(product, qrToken));
+                    pdfLabels.add(toLabel(product, qrToken, labelPrice));
                 }
                 content = qrCodeService.generatePrintSheet(pdfLabels, true, shopLabel(tenantId));
                 contentType = MediaType.APPLICATION_PDF;
@@ -178,8 +179,9 @@ public class QrCodeController {
                         "No stock on hand to label for " + product.getName());
             }
             int copies = Math.min(Math.min(Math.max(item.getCount(), 1), available), 1000);
+            BigDecimal labelPrice = item.getPrice() != null ? item.getPrice() : product.getPrice();
             for (int i = 0; i < copies; i++) {
-                labels.add(toLabel(product, qrToken));
+                labels.add(toLabel(product, qrToken, labelPrice));
             }
         }
 
@@ -220,16 +222,30 @@ public class QrCodeController {
      * so variants that share a long name prefix stay distinguishable on printouts.
      */
     private ProductLabel toLabel(ProductResponse product) {
-        return toLabel(product, product.getQrCodeValue());
+        return toLabel(product, product.getQrCodeValue(), product.getPrice());
     }
 
-    private ProductLabel toLabel(ProductResponse product, String qrToken) {
+    private ProductLabel toLabel(ProductResponse product, String qrToken, BigDecimal price) {
         String title = product.getGroupName() != null && !product.getGroupName().isBlank()
                 ? product.getGroupName()
                 : product.getName();
         String detail = product.getVariantAttributes() != null && !product.getVariantAttributes().isBlank()
                 ? product.getVariantAttributes()
                 : product.getCategory();
-        return new ProductLabel(qrToken, title, detail);
+        return new ProductLabel(qrToken, title, detail, formatLabelPrice(price));
+    }
+
+    /**
+     * Price printed rotated on the label's right edge, e.g. "KSh 260" or "KSh 1,250".
+     */
+    private String formatLabelPrice(BigDecimal price) {
+        if (price == null || price.signum() <= 0) {
+            return null;
+        }
+        BigDecimal stripped = price.stripTrailingZeros();
+        String amount = stripped.scale() <= 0
+                ? String.format(Locale.US, "%,d", stripped.toBigIntegerExact())
+                : String.format(Locale.US, "%,." + stripped.scale() + "f", price);
+        return "KSh " + amount;
     }
 }

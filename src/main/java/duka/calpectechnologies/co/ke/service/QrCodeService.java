@@ -16,6 +16,7 @@ import org.apache.pdfbox.pdmodel.common.PDRectangle;
 import org.apache.pdfbox.pdmodel.font.PDType1Font;
 import org.apache.pdfbox.pdmodel.font.Standard14Fonts;
 import org.apache.pdfbox.pdmodel.graphics.image.PDImageXObject;
+import org.apache.pdfbox.util.Matrix;
 import org.springframework.stereotype.Service;
 
 import javax.imageio.IIOImage;
@@ -43,6 +44,9 @@ public class QrCodeService {
     private static final float LABEL_CELL_WIDTH_MM = 38f;
     private static final float LABEL_CELL_HEIGHT_MM = 17.3f;
     private static final float LABEL_QR_MM = 12f;
+    private static final float LABEL_PRICE_PT = 6.8f;
+    private static final float LABEL_PRICE_MIN_PT = 5.2f;
+    private static final float LABEL_PRICE_GAP_MM = 0.8f;
 
     private static final Color INK = new Color(0x11, 0x11, 0x11);
     private static final Color CARD_BORDER = new Color(0xCC, 0xCC, 0xCC);
@@ -245,7 +249,22 @@ public class QrCodeService {
         drawQr(document, cs, label.qrCodeValue(), qrX, qrY, qrSize);
 
         float textX = qrX + qrSize + qrGap;
-        float textW = cardX + cardW - pad - textX;
+        float textRight = cardX + cardW - pad;
+        PDType1Font priceFont = new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD);
+        String priceText = label.price() == null ? "" : label.price().trim();
+        float priceSize = LABEL_PRICE_PT;
+        if (!priceText.isEmpty()) {
+            float textWidth = measure(priceFont, priceText, priceSize);
+            float maxHeight = cardH - (pad * 2);
+            while (priceSize > LABEL_PRICE_MIN_PT && textWidth > maxHeight) {
+                priceSize -= 0.3f;
+                textWidth = measure(priceFont, priceText, priceSize);
+            }
+            priceText = fitText(priceFont, priceText, priceSize, maxHeight);
+            float glyphHeight = fontLineHeight(priceFont, priceSize);
+            textRight -= glyphHeight + (LABEL_PRICE_GAP_MM * POINTS_PER_MM);
+        }
+        float textW = textRight - textX;
 
         PDType1Font nameFont = new PDType1Font(Standard14Fonts.FontName.HELVETICA_BOLD);
         String name = label.name() == null ? "" : label.name().trim();
@@ -272,6 +291,11 @@ public class QrCodeService {
             drawText(cs, pillFont, pillSize, textX + 4.5f,
                     pillY + ((pillH - pillSize) / 2f) + 0.6f, pillText, pillForeground(index));
             cursor = pillY - pillGap;
+        }
+
+        if (!priceText.isEmpty()) {
+            drawVerticalPrice(cs, priceFont, priceSize, priceText,
+                    textRight + (LABEL_PRICE_GAP_MM * POINTS_PER_MM), cardY, cardH);
         }
 
         PDType1Font footerFont = new PDType1Font(Standard14Fonts.FontName.HELVETICA);
@@ -302,6 +326,33 @@ public class QrCodeService {
         cs.lineTo(x, y + r);
         cs.curveTo(x, y + r - c, x + r - c, y, x + r, y);
         cs.closePath();
+    }
+
+    private float fontLineHeight(PDType1Font font, float size) {
+        var descriptor = font.getFontDescriptor();
+        float ascent = Math.abs(descriptor.getAscent()) / 1000f;
+        float descent = Math.abs(descriptor.getDescent()) / 1000f;
+        return (ascent + descent) * size;
+    }
+
+    /**
+     * Draws the price rotated 90 degrees on the right edge of the card, reading bottom to top.
+     * {@code inkLeft} is the left boundary of the strip reserved for the rotated glyphs.
+     */
+    private void drawVerticalPrice(PDPageContentStream cs, PDType1Font font, float size,
+                                   String text, float inkLeft, float cardY, float cardH) throws IOException {
+        var descriptor = font.getFontDescriptor();
+        float ascentDepth = Math.abs(descriptor.getAscent()) / 1000f * size;
+        float descentDepth = Math.abs(descriptor.getDescent()) / 1000f * size;
+        float baselineX = inkLeft + ascentDepth;
+        float textWidth = measure(font, text, size);
+        float startY = cardY + ((cardH - textWidth) / 2f);
+        cs.beginText();
+        cs.setFont(font, size);
+        cs.setNonStrokingColor(INK);
+        cs.setTextMatrix(Matrix.getRotateInstance((float) (Math.PI / 2), baselineX, startY));
+        cs.showText(text);
+        cs.endText();
     }
 
     private void drawText(PDPageContentStream cs, PDType1Font font, float size,
@@ -358,5 +409,5 @@ public class QrCodeService {
         return index == 0 ? Color.WHITE : INK;
     }
 
-    public record ProductLabel(String qrCodeValue, String name, String detail) {}
+    public record ProductLabel(String qrCodeValue, String name, String detail, String price) {}
 }

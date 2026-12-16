@@ -1,6 +1,7 @@
 package duka.calpectechnologies.co.ke.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import duka.calpectechnologies.co.ke.entity.AiConfig;
 import duka.calpectechnologies.co.ke.entity.AuditLog;
 import duka.calpectechnologies.co.ke.entity.Expense;
 import duka.calpectechnologies.co.ke.entity.PlatformAdmin;
@@ -10,6 +11,7 @@ import duka.calpectechnologies.co.ke.entity.Role;
 import duka.calpectechnologies.co.ke.entity.SubscriptionPackage;
 import duka.calpectechnologies.co.ke.entity.Tenant;
 import duka.calpectechnologies.co.ke.entity.User;
+import duka.calpectechnologies.co.ke.repository.AiConfigRepository;
 import duka.calpectechnologies.co.ke.repository.AuditLogRepository;
 import duka.calpectechnologies.co.ke.repository.ExpenseRepository;
 import duka.calpectechnologies.co.ke.repository.PlatformAdminRepository;
@@ -44,6 +46,7 @@ import java.util.Map;
 public class AuditLogService {
 
     private final AuditLogRepository auditLogRepository;
+    private final AiConfigRepository aiConfigRepository;
     private final UserRepository userRepository;
     private final PlatformAdminRepository platformAdminRepository;
     private final TenantRepository tenantRepository;
@@ -202,6 +205,13 @@ public class AuditLogService {
                                 .map(Expense::getCategory).orElse(null);
                 case "settings" -> "Business settings";
                 case "platform-settings" -> "Platform settings";
+                case "ai-config" -> {
+                    String fromRepo = aiConfigRepository.findById(entityId)
+                            .map(AiConfig::getName).orElse(null);
+                    Object fallback = after != null ? after.get("name") : null;
+                    yield fromRepo != null ? fromRepo
+                            : fallback instanceof String s && !s.isBlank() ? s : null;
+                }
                 default -> null;
             };
             return truncate(label, 200);

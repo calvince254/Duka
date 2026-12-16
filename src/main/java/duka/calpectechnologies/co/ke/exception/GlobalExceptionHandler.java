@@ -20,6 +20,16 @@ import java.util.Map;
 @Slf4j
 public class GlobalExceptionHandler {
 
+    @ExceptionHandler(AiException.class)
+    public ResponseEntity<Map<String, Object>> handleAiException(AiException ex) {
+        Map<String, Object> response = new HashMap<>();
+        response.put("status", ex.getStatus().value());
+        response.put("code", ex.getCode());
+        response.put("message", ex.getMessage());
+        response.put("timestamp", LocalDateTime.now());
+        return ResponseEntity.status(ex.getStatus()).body(response);
+    }
+
     @ExceptionHandler(ResourceNotFoundException.class)
     public ResponseEntity<ErrorResponse> handleResourceNotFound(ResourceNotFoundException ex) {
         ErrorResponse error = new ErrorResponse(
